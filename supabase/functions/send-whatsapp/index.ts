@@ -3,12 +3,16 @@
 //
 // Required secrets (Supabase dashboard -> Edge Functions -> Secrets):
 //   WHATSAPP_TOKEN            permanent access token of your Meta system user
-//   WHATSAPP_PHONE_NUMBER_ID  the "Phone number ID" of the sending number (9440026692)
+//   WHATSAPP_PHONE_NUMBER_ID  default "Phone number ID"; an Admin Profile in the app can supply its own.
+//                             The function checks with Meta that the ID belongs to the number chosen in the app.
 // Optional:
 //   WHATSAPP_TEMPLATE         approved template name (header = Document, body has 2 variables). Needed to message
 //                             customers who have not written to you in the last 24 hours. Leave empty to send a plain
 //                             document message (works only inside the 24-hour window, handy for testing).
 //   WHATSAPP_TEMPLATE_LANG    template language code, default "en"
+//   WHATSAPP_TEST_MODE        "on" = testing with Meta's free test number (+1 555 ...). The app's number is then not
+//                             compared with the sender, and WHATSAPP_PHONE_NUMBER_ID must be the test number's ID.
+//                             It refuses every other number. Delete this secret before real use.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = {
@@ -28,10 +32,19 @@ Deno.serve(async (req) => {
     const { data: { user } } = await supa.auth.getUser();
     if (!user) return json({ ok: false, error: "Not signed in" }, 401);
 
-    const token = Deno.env.get("WHATSAPP_TOKEN"), pid = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
-    if (!token || !pid) return json({ ok: false, error: "WhatsApp is not configured yet (missing WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID)" });
+    const { from, phoneNumberId, to, name, text, filename, pdf } = await req.json();
+    const testMode = Deno.env.get("WHATSAPP_TEST_MODE") === "on";
+    const token = Deno.env.get("WHATSAPP_TOKEN"), pid = String((!testMode && phoneNumberId) || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "");
+    if (!token || !/^\d+$/.test(pid)) return json({ ok: false, error: "WhatsApp is not configured yet (missing token or Phone number ID)" });
 
-    const { to, name, text, filename, pdf } = await req.json();
+    // never send from a different number than the one chosen in the app
+    const info = await fetch(`${GRAPH}/${pid}?fields=display_phone_number`, { headers: { Authorization: `Bearer ${token}` } });
+    const infoj = await info.json();
+    if (!info.ok) return json({ ok: false, error: "Could not check the sending number: " + (infoj?.error?.message ?? info.status) });
+    const full = String(infoj.display_phone_number ?? "").replace(/\D/g, ""), actual = full.slice(-10);
+    if (testMode) {
+      if (!/^1555\d{7}$/.test(full)) return json({ ok: false, error: "Test mode works only with Meta's test number. Delete the WHATSAPP_TEST_MODE secret to use a real number." });
+    } else if (actual !== String(from ?? "").replace(/\D/g, "").slice(-10)) return json({ ok: false, error: `Sender mismatch: this Phone number ID belongs to ${actual || "another number"}` });
     if (!/^91\d{10}$/.test(String(to))) return json({ ok: false, error: "Invalid WhatsApp number" });
     if (!pdf || String(pdf).length > 7_000_000) return json({ ok: false, error: "PDF missing or too large" });
     const file = String(filename || "document.pdf").replace(/[^\w.\- ]/g, "_");
@@ -66,7 +79,7 @@ Deno.serve(async (req) => {
     });
     const rj = await r.json();
     if (!r.ok) return json({ ok: false, error: rj?.error?.message ?? "WhatsApp rejected the message" });
-    return json({ ok: true, id: rj?.messages?.[0]?.id });
+    return json({ ok: true, id: rj?.messages?.[0]?.id, test: testMode ? full : undefined });
   } catch (e) {
     return json({ ok: false, error: String((e as Error).message ?? e) });
   }

@@ -1,4 +1,4 @@
-# Thirumalakonda Play
+# PLYSOFTWARE
 Plywood & interior shop management web app (customers, vendors, billing, returns, driver routes, reports).
 
 Run: open `index.html` (data stored in browser for demo). Supabase schema: `supabase/schema.sql`.

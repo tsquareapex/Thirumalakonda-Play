@@ -1,17 +1,26 @@
-/* Thirumalakonda Plywoods – demo web app (data stored in browser; Supabase schema in /supabase) */
+/* PLYSOFTWARE – demo web app (data stored in browser; Supabase schema in /supabase) */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const inr = n => (n < 0 ? '-₹' : '₹') + Math.abs(Number(n || 0)).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
 const fmtD = d => d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
-const SHOP = { name: 'Thirumalakonda Plywoods', owner: '9440026692' };
+/* SHOP.owner is the WhatsApp / contact number: only from the Admin Profile marked as sender ('' until one is added).
+   No number is built into the code, so a new copy of the app can never use someone else's. */
+const sender = () => (db && db.admins.find(a => a.sender)) || null;
+const SHOP = { name: 'PLYSOFTWARE', get owner() { return sender()?.phone || ''; } };
+const NO_SENDER = 'No WhatsApp number set. Add it in Admin Profile.';
+const fromText = () => SHOP.owner || 'the number saved in Admin Profile';
 const KEY = 'tkp_db_v1';
 
 /* ---------- data ---------- */
 const SB_URL = 'https://yynulnhsifaefpjelcls.supabase.co', SB_KEY = 'sb_publishable_rcZ6EJcqqiEp0QUB5FZ1KQ_CPBxzsLg';
 let sb = null, db = null, snap = {}, saving = null;
-const blank = () => ({ seq: {}, nextBill: 1, nextRet: 1, parties: [], bills: [], returns: [], employees: [] });
+const blank = () => ({ seq: {}, nextBill: 1, nextRet: 1, parties: [], bills: [], returns: [], employees: [], admins: [] });
+/* admin profiles share the employees table (no database change needed); the role column holds "admin|level|sender|phone number ID" */
+const adminRole = a => ['admin', a.level, a.sender ? 1 : 0, a.pnid || ''].join('|');
+const isAdminRow = e => String(e.role).startsWith('admin|');
+const toAdmin = e => { const [, level, snd, pnid] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '' }; };
 
 /* ---------- Supabase persistence (only changed rows are written) ---------- */
 const sig = (row, b) => JSON.stringify([row, b && [b.items, b.pays]]);
@@ -21,6 +30,7 @@ const rowsOf = () => {
   db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery }, b]);
   db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status }]);
   db.employees.forEach(e => r['employees:' + e.id] = ['employees', { id: e.id, name: e.name, role: e.role, phone: e.phone }]);
+  db.admins.forEach(a => r['employees:' + a.id] = ['employees', { id: a.id, name: a.name, role: adminRole(a), phone: a.phone }]);
   Object.entries(db.seq).forEach(([k, v]) => r['code_seq:' + k] = ['code_seq', { prefix: k, last: v }]);
   return r;
 };
@@ -50,10 +60,11 @@ async function load() {
     items: it.filter(i => i.bill_id === b.id).map(i => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price })),
     pays: py.filter(p => p.bill_id === b.id).map(p => ({ date: p.paid_on, amt: +p.amount })) }));
   db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, amount: +r.amount, date: r.returned_on, status: r.status, driver: '' }));
-  db.employees = em.map(e => ({ id: e.id, name: e.name, role: e.role, phone: e.phone || '' }));
+  db.employees = em.filter(e => !isAdminRow(e)).map(e => ({ id: e.id, name: e.name, role: e.role, phone: e.phone || '' }));
+  db.admins = em.filter(isAdminRow).map(toAdmin);
   sq.forEach(s => db.seq[s.prefix] = s.last);
   const mx = a => a.reduce((m, x) => Math.max(m, parseInt(String(x.id).replace(/\D/g, '')) || 0), 0) + 1;
-  db.nextBill = mx(db.bills); db.nextRet = mx(db.returns);
+  db.nextBill = Math.max(mx(db.bills), (db.seq[BILL_SEQ] || 0) + 1); db.nextRet = mx(db.returns);
   snap = {}; Object.entries(rowsOf()).forEach(([k, [, row, b]]) => snap[k] = sig(row, b));
   if (!db.parties.length) { seed(); await save(); }
 }
@@ -69,8 +80,10 @@ function addParty(o) {
     city: o.city || '', state: o.state || 'Andhra Pradesh', tol: +o.tol || 5, created: today() });
   return id;
 }
+const BILL_SEQ = '#INV'; // row in code_seq holding the last invoice number used (town codes never start with #)
 function addBill(partyId, date, items, paid, delivery) {
   const id = 'INV-' + String(db.nextBill++).padStart(4, '0');
+  db.seq[BILL_SEQ] = db.nextBill - 1;
   const total = items.reduce((s, i) => s + i.qty * i.price, 0);
   db.bills.push({ id, partyId, date, items, total, pays: paid > 0 ? [{ date, amt: +paid }] : [], delivery: delivery || 'Pending' });
   return id;
@@ -94,7 +107,7 @@ const retDelayed = r => r.status === 'Pending Pickup' && today() > addDays(r.dat
 /* ---------- UI plumbing ---------- */
 const NAV = [['dash', '📊 Customer Dashboard'], ['sdash', '🏭 Supplier Dashboard'], ['customers', '👥 Customers'], ['vendors', '🚛 Suppliers'],
   ['bill', '🧾 Customer Bill'], ['sbill', '🧾 Supplier Bill'], ['bills', '📚 All Bills'], ['returns', '↩️ Returns'],
-  ['route', '🚚 Driver Route'], ['staff', '🧑‍🔧 Employees'], ['reports', '📈 Reports']];
+  ['dues', '🔔 Due Reminders'], ['route', '🚚 Driver Route'], ['staff', '🧑‍🔧 Employees'], ['reports', '📈 Reports'], ['admin', '👤 Admin Profile']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '', billFilter = 'all';
 const go = p => { page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
@@ -108,7 +121,8 @@ function render() {
   $('#title').textContent = (NAV.find(n => n[0] === page) || [])[1]?.replace(/^\S+\s/, '') || '';
   $('#topact').innerHTML = `<span class="mut">${fmtD(today())}</span>`;
   $('#view').innerHTML = ({ dash: vDash, customers: () => vParties('customer'), vendors: () => vParties('vendor'), sdash: vSDash, bill: () => vBill('customer'), sbill: () => vBill('vendor'), bills: vBills,
-    returns: vReturns, route: vRoute, staff: vStaff, reports: vReports })[page]();
+    returns: vReturns, route: vRoute, dues: vDues, staff: vStaff, reports: vReports, admin: vAdmin })[page]();
+  renderOwner();
   if (page === 'bill' || page === 'sbill') recalc();
 }
 
@@ -222,7 +236,7 @@ function vSDash() {
   </div>
   <div class="card scroll" style="margin-top:14px"><h3>Recent supplier bills in this period</h3><table><tr><th>Bill</th><th>Date</th><th>Supplier</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th></th></tr>
   ${recent.map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td>${esc(P(b.partyId)?.name)}</td><td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${inr(dueOf(b))}</td>
-  <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green')}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button></td></tr>`).join('') || '<tr><td colspan=7 class="mut">No supplier bills in this period</td></tr>'}</table></div>`;
+  <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green')}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || '<tr><td colspan=7 class="mut">No supplier bills in this period</td></tr>'}</table></div>`;
 }
 
 /* ---------- Customer dashboard ---------- */
@@ -277,7 +291,7 @@ function partyDetail(id, r) {
   ${r ? `<p class="hint">Outstanding today, all dates: <b>${inr(l.outstanding)}</b></p>` : ''}
   <div class="scroll"><table><tr><th>Bill</th><th>Date</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th></th></tr>
   ${l.bills.slice().reverse().map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td>
-    <td class="r">${inr(dueOf(b))}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green')}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button></td></tr>`).join('') || `<tr><td colspan=6 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
+    <td class="r">${inr(dueOf(b))}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green')}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=6 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
   ${l.rets.length ? `<h3 style="margin-top:14px">Returns</h3>` + l.rets.map(r => `<div>${r.id} · ${esc(r.item)} ×${r.qty} · ${inr(r.amount)} ${tag(r.status, r.status === 'Pending Pickup' ? 'gold' : 'green')}</div>`).join('') : ''}`;
 }
 
@@ -316,7 +330,7 @@ function vBill(kind) {
      ${cs.map(p => `<option value="${p.id}" ${sel[kind] === p.id ? 'selected' : ''}>${esc(p.name)} (${p.id}) — ${esc(p.city)}</option>`).join('')}</select></div>
    <div class="f"><label>Bill date</label><input type="date" name="date" value="${today()}"></div></div>
    <datalist id="codes">${Object.values(items).map(i => `<option value="${esc(i.code)}">${esc(i.desc)}</option>`).join('')}</datalist>
-   <table id="items"><tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th><th class="r">Amount</th></tr></table>
+   <table id="items"><tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th><th class="r">Amount</th><th></th></tr></table>
    <p><button type="button" class="ghost sm" data-act="addRow">＋ Add item</button></p>
    <div class="row"><div class="f"><label>${sup ? 'Paid now to supplier (₹)' : 'Paid now (₹)'} — leave 0 if credit</label><input type="number" name="paid" value="0" min="0"></div>
    <div class="f"><label>${sup ? 'Goods received?' : 'Delivery'}</label><select name="delivery"><option value="Pending">${sup ? 'Not received yet' : 'Pending'}</option><option value="Delivered">${sup ? 'Received' : 'Delivered'}</option></select></div>
@@ -324,14 +338,66 @@ function vBill(kind) {
    <button>${sup ? 'Save Supplier Bill' : 'Save &amp; Generate Invoice'}</button></form></div>`;
   window.__items = items; setTimeout(addRow, 0); return html;
 }
-function addRow() {
-  const t = $('#items'); if (!t) return; const r = t.insertRow();
-  r.innerHTML = `<td><input name="code" list="codes" data-input="fill"></td><td><input name="desc"></td><td><input name="qty" type="number" min="0" value="1" data-input="calc" style="width:80px"></td>
-    <td><input name="price" type="number" min="0" value="0" data-input="calc" style="width:110px"></td><td class="r amt">₹0</td>`;
+function itemRow(t, i = {}) {
+  if (!t) return; const r = t.insertRow();
+  r.innerHTML = `<td><input name="code" list="codes" data-input="fill" value="${esc(i.code)}"></td><td><input name="desc" value="${esc(i.desc)}"></td><td><input name="qty" type="number" min="0" step="any" value="${i.qty ?? 1}" data-input="calc" style="width:80px"></td>
+    <td><input name="price" type="number" min="0" step="any" value="${i.price ?? 0}" data-input="calc" style="width:110px"></td><td class="r amt">₹0</td><td><button type="button" class="sm ghost" data-act="delRow" aria-label="Remove this item" title="Remove this item">✕</button></td>`;
 }
+const addRow = () => itemRow($('#items'));
 function recalc() {
-  let g = 0; document.querySelectorAll('#items tr').forEach((r, i) => { if (!i) return; const a = (+r.querySelector('[name=qty]').value || 0) * (+r.querySelector('[name=price]').value || 0); r.querySelector('.amt').textContent = inr(a); g += a; });
-  const e = $('#grand'); if (e) e.textContent = inr(g);
+  [['#items', '#grand'], ['#eitems', '#egrand']].forEach(([t, total]) => {
+    let g = 0; document.querySelectorAll(t + ' tr').forEach((r, i) => { if (!i) return; const a = (+r.querySelector('[name=qty]').value || 0) * (+r.querySelector('[name=price]').value || 0); r.querySelector('.amt').textContent = inr(a); g += a; });
+    const e = $(total); if (e) e.textContent = inr(g);
+  });
+}
+const readItems = t => [...document.querySelectorAll(t + ' tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value })).filter(i => (i.code || i.desc) && i.qty > 0);
+
+/* ---------- Edit / delete a saved bill ---------- */
+const billBtns = b => `<button class="sm ghost" data-act="editBill" data-v="${b.id}">Edit</button> <button class="sm ghost" data-act="delBill" data-v="${b.id}">Delete</button>`;
+const billReturns = id => db.returns.filter(r => r.billId === id);
+function editBillModal(id) {
+  const b = db.bills.find(x => x.id === id), p = P(b.partyId), sup = p.type === 'vendor', rets = billReturns(id);
+  modal(`<h3>Edit ${b.id} · ${esc(p.name)}</h3><form data-form="editBill" data-id="${b.id}">
+  <div class="row"><div class="f"><label>Bill date</label><input type="date" name="date" value="${b.date}" required></div>
+  <div class="f"><label>${sup ? 'Goods received?' : 'Delivery'}</label><select name="delivery"><option value="Pending" ${b.delivery === 'Pending' ? 'selected' : ''}>${sup ? 'Not received yet' : 'Pending'}</option><option value="Delivered" ${b.delivery === 'Delivered' ? 'selected' : ''}>${sup ? 'Received' : 'Delivered'}</option></select></div></div>
+  ${rets.length ? `<p class="hint">This bill has returns: ${rets.map(r => esc(`${r.item} ×${r.qty}`)).join(', ')}. For returned items, keep the code, description and price, and at least the returned quantity.</p>` : ''}
+  <div class="scroll"><table id="eitems"><tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th><th class="r">Amount</th><th></th></tr></table></div>
+  <p><button type="button" class="ghost sm" data-act="addEditRow">＋ Add item</button> &nbsp; Total: <b class="gd" id="egrand">₹0</b></p>
+  ${b.pays.length ? '<h3>Payments on this bill</h3><p class="hint">Correct a wrong amount, or enter 0 to remove that payment.</p>' + b.pays.map((x, n) => `<div class="f"><label>Paid on ${fmtD(x.date)}</label><input type="number" name="pay${n}" min="0" step="any" value="${x.amt}"></div>`).join('') : ''}
+  <button>Save changes</button> <button type="button" class="ghost" data-act="invoice" data-v="${b.id}">Cancel</button></form>`);
+  b.items.forEach(i => itemRow($('#eitems'), i)); recalc();
+}
+function saveBillEdit(d, id) {
+  const b = db.bills.find(x => x.id === id), items = readItems('#eitems');
+  if (!items.length) return toast('Keep at least one item, or delete the bill');
+  if (items.some(i => i.price < 0)) return toast('Price cannot be negative');
+  const rets = billReturns(id), keyOf = i => i.code + ' ' + i.desc;
+  for (const key of new Set(rets.map(r => r.item))) {
+    const done = rets.filter(r => r.item === key).reduce((t, r) => t + r.qty, 0), old = b.items.find(i => keyOf(i) === key), now = items.filter(i => keyOf(i) === key);
+    if (now.reduce((t, i) => t + i.qty, 0) < done || (old && now.some(i => i.price !== old.price))) return toast(`${done} of "${key.trim()}" was returned. Keep its name and price, with quantity ${done} or more.`);
+  }
+  if (rets.length && d.delivery !== 'Delivered') return toast('A bill with returns must stay Delivered');
+  const pays = b.pays.map((x, n) => ({ date: x.date, amt: +d['pay' + n] || 0 }));
+  if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
+  const total = items.reduce((t, i) => t + i.qty * i.price, 0);
+  if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
+  Object.assign(b, { date: d.date || b.date, delivery: d.delivery, items, total, pays: pays.filter(x => x.amt > 0) });
+  save(); render(); invoiceModal(id); toast(id + ' updated');
+}
+const deletingBills = new Set();
+async function deleteBill(id) {
+  const b = db.bills.find(x => x.id === id); if (!b || deletingBills.has(id)) return;
+  const rets = billReturns(id);
+  if (rets.length) return toast(`${id} has returns (${rets.map(r => r.id).join(', ')}), so it cannot be deleted. Use Edit to correct it.`);
+  if (!confirm(`Delete ${id} for ${P(b.partyId)?.name} (${inr(b.total)})?` + (paidOf(b) ? `\nIts recorded payments (${inr(paidOf(b))}) will be deleted too.` : '') + `\n\nThis cannot be undone. A copy already sent on WhatsApp stays with the receiver.`)) return;
+  deletingBills.add(id);
+  try {
+    db.seq[BILL_SEQ] = db.nextBill - 1; await save();
+    const { error } = await sb.from('bills').delete().eq('id', id); // items and payments are removed by the database (on delete cascade)
+    if (error) return toast('Delete failed: ' + error.message);
+    delete snap['bills:' + id]; db.bills = db.bills.filter(x => x.id !== id);
+    closeModal(); render(); toast(id + ' deleted');
+  } finally { deletingBills.delete(id); }
 }
 function vBills() {
   const bs = db.bills.slice().reverse().filter(b => billFilter === 'all' || P(b.partyId)?.type === billFilter);
@@ -340,7 +406,7 @@ function vBills() {
   <table><tr><th>Bill</th><th>Date</th><th>Party</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th>Delivery / Receipt</th><th></th></tr>
   ${bs.map(b => { const p = P(b.partyId), sup = p?.type === 'vendor'; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td>${esc(p?.name)} ${sup ? tag('Supplier', 'gold') : ''}</td>
   <td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${inr(dueOf(b))}</td><td>${tag(b.delivery === 'Delivered' ? (sup ? 'Received' : 'Delivered') : (sup ? 'Not received' : 'Pending'), b.delivery === 'Delivered' ? 'green' : 'gold')}</td>
-  <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button>
+  <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
   ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan=8 class="mut">No bills</td></tr>'}</table></div>`;
 }
 /* ---------- Documents: print layout, PDF, WhatsApp share ---------- */
@@ -356,7 +422,7 @@ function inWords(n) {
   return out.trim();
 }
 function printDoc(html) { $('#printarea').innerHTML = html; setTimeout(() => window.print(), 50); }
-const docHead = (title, right = '') => `<div class="pd-hd"><div><div class="pd-shop">${SHOP.name}</div><div>Plywood &amp; Interior Materials</div><div>Ph: ${SHOP.owner}</div></div><div class="pd-r"><b class="pd-title">${title}</b>${right}</div></div>`;
+const docHead = (title, right = '') => `<div class="pd-hd"><div><div class="pd-shop">${SHOP.name}</div><div>Plywood &amp; Interior Materials</div>${SHOP.owner ? `<div>Ph: ${SHOP.owner}</div>` : ''}</div><div class="pd-r"><b class="pd-title">${title}</b>${right}</div></div>`;
 const partyBlock = p => `<div class="pd-party"><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)}<br>Phone: ${esc(p.phone || '-')}</div>`;
 
 function invoiceDoc(b) {
@@ -385,7 +451,7 @@ function statementDoc(id) {
   <tr><td>${inr(l.total)}</td><td>${inr(l.paid)}</td><td>${inr(l.ret)}</td><td><b>${inr(l.balance)}</b></td></tr></table>
   <table class="pd-t"><thead><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>
   ${rows.map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td class="r">${m(r[2])}</td><td class="r">${m(r[3])}</td><td class="r">${inr(r[4])}</td></tr>`).join('') || '<tr><td colspan="5">No transactions</td></tr>'}</tbody></table>
-  ${l.overdue > 0 ? `<p class="pd-note"><b>Overdue amount: ${inr(l.overdue)}</b> - kindly arrange payment at the earliest.</p>` : ''}<p class="pd-note">This is a computer generated statement.</p></div>`;
+  ${dueNow(l) > 0 ? `<p class="pd-note"><b>Overdue amount: ${inr(dueNow(l))}</b> - kindly arrange payment at the earliest.</p>` : ''}<p class="pd-note">This is a computer generated statement.</p></div>`;
 }
 function reportDoc(r) {
   const cell = (v, t) => t === 'm' ? inr(v) : esc(v ?? '');
@@ -399,7 +465,7 @@ function reportDoc(r) {
 function pdfBase(title, lines) {
   const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
   doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(138, 106, 12); doc.text(SHOP.name, 40, 46);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(90); doc.text('Plywood & Interior Materials  |  Ph: ' + SHOP.owner, 40, 60);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(90); doc.text('Plywood & Interior Materials' + (SHOP.owner ? '  |  Ph: ' + SHOP.owner : ''), 40, 60);
   doc.setDrawColor(201, 162, 39); doc.setLineWidth(2); doc.line(40, 68, 555, 68);
   doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(title, 40, 92);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10); let y = 108; lines.forEach(t => { doc.text(t, 40, y); y += 14; });
@@ -423,7 +489,9 @@ function statementPdf(id) {
   const { p, l, rows, head } = statementData(id), { doc, y } = pdfBase('ACCOUNT STATEMENT', [`${p.name} (${p.id})`, `${p.address} ${p.city}, ${p.state}   Phone: ${p.phone || '-'}`, `As on ${fmtD(today())}`]);
   const e = pdfTable(doc, y, ['Total ' + (p.type === 'vendor' ? 'purchases' : 'sales'), 'Paid', 'Returns', 'Balance ' + (p.type === 'vendor' ? 'payable' : 'due')], [[rs(l.total), rs(l.paid), rs(l.ret), rs(l.balance)]], null, [0, 1, 2, 3]);
   const e2 = pdfTable(doc, e + 8, head, rows.map(r => [r[0], r[1], r[2] === '' ? '' : rs(r[2]), r[3] === '' ? '' : rs(r[3]), rs(r[4])]), null, [2, 3, 4]);
-  if (l.overdue > 0) { doc.setTextColor(200, 30, 40); doc.setFontSize(10); doc.text(`Overdue amount: ${rs(l.overdue)} - kindly arrange payment at the earliest.`, 40, e2 + 22); }
+  let ly = e2 + 24; if (ly > 780) { doc.addPage(); ly = 50; }
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text(`Total balance ${p.type === 'vendor' ? 'payable' : 'due'}: ${rs(l.balance)}`, 40, ly);
+  if (dueNow(l) > 0) { doc.setTextColor(200, 30, 40); doc.setFontSize(10); doc.text(`Overdue amount: ${rs(dueNow(l))} - kindly arrange payment at the earliest.`, 40, ly + 18); }
   return doc;
 }
 function reportPdf(r) {
@@ -439,27 +507,63 @@ async function sharePdf(doc, name, text, phone) {
 }
 
 /* Automatic WhatsApp (server function -> WhatsApp Business Cloud API) with fallback to manual share */
-async function sendWhatsApp(doc, filename, text, party, kind) {
-  const digits = String(party.phone || '').replace(/\D/g, '').slice(-10);
-  if (digits.length !== 10) return toast('No valid mobile number saved for ' + party.name);
-  if (!confirm(`Send "${filename}" to ${party.name} on WhatsApp (${digits}) from ${SHOP.owner}?`)) return;
-  toast('Sending on WhatsApp...');
-  let err = '';
+const phone10 = p => { const d = String(p.phone || '').replace(/\D/g, '').slice(-10); return d.length === 10 ? d : ''; };
+/* sends through the server function; returns '' on success, otherwise the reason it was not sent */
+let testFrom = ''; // set when the server reports it used Meta's test number
+async function apiSend(doc, filename, text, party, kind) {
+  if (!sender()) return NO_SENDER;
+  const digits = phone10(party);
+  if (!digits) return 'No valid mobile number saved for ' + party.name;
   try {
-    const { data, error } = await sb.functions.invoke('send-whatsapp', { body: { to: '91' + digits, name: party.name, text, filename, pdf: doc.output('datauristring').split(',')[1] } });
-    if (error) err = error.message || 'Function not available'; else if (!data?.ok) err = data?.error || 'Unknown error'; else {
-      sb.from('message_log').insert({ party_id: party.id, kind, body: text.slice(0, 500), channel: 'whatsapp' }).then(() => {});
-      return toast(`Sent to ${party.name} on WhatsApp \u2713`);
-    }
-  } catch (e) { err = e.message || String(e); }
-  console.warn('WhatsApp auto-send failed:', err);
-  toast('Auto-send not available (' + err.slice(0, 80) + ') - opening WhatsApp manually');
-  setTimeout(() => sharePdf(doc, filename, text, party.phone), 1200);
+    const { data, error } = await sb.functions.invoke('send-whatsapp', { body: { from: '91' + SHOP.owner, phoneNumberId: sender()?.pnid || '', to: '91' + digits, name: party.name, text, filename, pdf: doc.output('datauristring').split(',')[1] } });
+    if (error) return error.message || 'Function not available';
+    if (!data?.ok) return data?.error || 'Unknown error';
+    testFrom = data.test || '';
+    sb.from('message_log').insert({ party_id: party.id, kind, body: text.slice(0, 500), channel: 'whatsapp' }).then(() => {});
+    return '';
+  } catch (e) { return e.message || String(e); }
 }
-
+const invoiceText = b => { const p = P(b.partyId), tail = `Total: ${inr(b.total)}, Paid: ${inr(paidOf(b))}, ${p.type === 'vendor' ? 'Balance payable' : 'Balance'}: ${inr(dueOf(b))}.`;
+  return p.type === 'vendor' ? `Dear ${p.name}, ${SHOP.name} has recorded purchase bill ${b.id} dated ${fmtD(b.date)}. ${tail}` : `Dear ${p.name}, thank you for your order with ${SHOP.name}. Your invoice ${b.id} dated ${fmtD(b.date)} is attached. ${tail}`; };
+/* amount to ask for: overdue bills, never more than the balance left after returns */
+const dueNow = l => Math.max(0, Math.min(l.overdue, l.balance));
+function statementText(id) {
+  const p = P(id), l = ledger(id);
+  if (p.type === 'vendor') return `Dear ${p.name}, this is ${SHOP.name}. Our records show ${inr(l.balance)} payable to you. We will arrange payment as per terms. Please find the account statement attached.`;
+  if (dueNow(l) > 0) return `Dear ${p.name}, greetings from ${SHOP.name}. This is a gentle reminder that ${inr(dueNow(l))} is overdue (total balance due ${inr(l.balance)}). Kindly arrange payment at your earliest convenience. Your complete transaction history is attached.\nThank you for your valued association.`;
+  return `Dear ${p.name}, thank you for your business with ${SHOP.name}. Your current balance due is ${inr(l.balance)}. Your complete transaction history is attached.`;
+}
+/* one click sends: no confirm box, nothing opens by itself. A second click while sending is ignored. */
+const inFlight = new Set();
+let manualJob = null;
+/* shows the result under the open invoice / statement; opens it first if the click came from a list or the chat */
+function waStatus(filename, cls, text, manual) {
+  const route = filename.startsWith('Driver-route-');
+  let el = $(route ? '#routestatus' : '#modal #wastatus');
+  if (!route && (!el || el.dataset.file !== filename || $('#modal').classList.contains('hidden')) && cls === 'bad') {
+    const id = filename.replace(/\.pdf$/, '');
+    if (id.startsWith('Statement-')) statementModal(id.slice(10)); else invoiceModal(id);
+    el = $('#modal #wastatus');
+  }
+  if (!el || el.dataset.file !== filename) return toast(text);
+  el.className = 'wastatus ' + cls; el.textContent = text;
+  if (manual) el.insertAdjacentHTML('beforeend', '<br><button class="sm" data-act="manualSend">Send manually instead</button>');
+}
+async function sendWhatsApp(doc, filename, text, party, kind) {
+  const key = party.id + '|' + filename;
+  if (inFlight.has(key)) return toast('Already sending to ' + party.name);
+  inFlight.add(key);
+  waStatus(filename, '', 'Sending to ' + party.name + ' on WhatsApp...');
+  const err = await apiSend(doc, filename, text, party, kind);
+  inFlight.delete(key);
+  if (!err) { if (kind !== 'invoice') sentToday[party.id] = today(); return waStatus(filename, 'ok', testFrom ? `✓ TEST MODE: WhatsApp accepted the PDF for ${party.name} (${phone10(party)}) from Meta's test number +${testFrom}. If it does not arrive, send "Hi" from that phone to the test number and try again.` : `✓ Sent to ${party.name} (${phone10(party)}) on WhatsApp`); }
+  console.warn('WhatsApp auto-send failed:', err);
+  manualJob = { doc, filename, text, phone: party.phone };
+  waStatus(filename, 'bad', `NOT sent: ${err}`, !!phone10(party));
+}
 function invoiceHtml(b) {
   const p = P(b.partyId);
-  return `<div class="inv"><div class="hd"><div><h2>${SHOP.name}</h2>Plywood &amp; Interior Materials · 📞 ${SHOP.owner}</div><div style="text-align:right"><b>${p.type === 'vendor' ? 'PURCHASE BILL' : 'INVOICE'}</b><br>${b.id}<br>${fmtD(b.date)}</div></div>
+  return `<div class="inv"><div class="hd"><div><h2>${SHOP.name}</h2>Plywood &amp; Interior Materials${SHOP.owner ? ' · 📞 ' + SHOP.owner : ''}</div><div style="text-align:right"><b>${p.type === 'vendor' ? 'PURCHASE BILL' : 'INVOICE'}</b><br>${b.id}<br>${fmtD(b.date)}</div></div>
   <p><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)} · ${esc(p.phone)}</p>
   <table><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr>
   ${b.items.map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
@@ -469,11 +573,10 @@ function invoiceHtml(b) {
 }
 function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
-  const msg = p.type === 'vendor' ? `Dear ${p.name}, ${SHOP.name} has recorded purchase bill ${b.id} dated ${fmtD(b.date)} for ${inr(b.total)}. Paid: ${inr(paidOf(b))}, Balance payable: ${inr(dueOf(b))}.`
-    : `Dear ${p.name}, thank you for shopping at ${SHOP.name}. Your bill ${b.id} dated ${fmtD(b.date)} for ${inr(b.total)} is ready. Paid: ${inr(paidOf(b))}, Balance: ${inr(dueOf(b))}.`;
+  const msg = invoiceText(b);
   modal(invoiceHtml(b) + `<p style="margin-top:12px"><button data-act="printInv" data-v="${id}">🖨 Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">⬇ Download PDF</button>
-   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button></p><div class="msg">${esc(msg)}</div>
-   <p class="hint">"Send on WhatsApp" sends the PDF automatically from ${SHOP.owner} to the customer or supplier. If automatic sending is not set up yet, it opens WhatsApp so you can attach the downloaded PDF.</p>`);
+   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
+   <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
 function payModal(id) {
   const b = db.bills.find(x => x.id === id);
@@ -482,19 +585,16 @@ function payModal(id) {
 }
 function statementModal(id) {
   const { p, l, rows, head } = statementData(id), od = l.bills.filter(isOver), link = `${location.href.split('#')[0]}#statement/${id}`;
-  const msg = p.type === 'vendor' ? `Dear ${p.name}, this is ${SHOP.name}. Our records show ${inr(l.balance)} payable to you. We will arrange payment as per terms. Please find the account statement attached.`
-    : od.length ? `Dear ${p.name}, greetings from ${SHOP.name}. This is a gentle reminder that ${inr(l.overdue)} is overdue (outstanding balance ${inr(l.balance)}). Kindly arrange payment at your earliest convenience. Your account statement is attached.\nThank you for your valued association.`
-    : `Dear ${p.name}, thank you for your business with ${SHOP.name}. Your current balance is ${inr(l.balance)}. Your account statement is attached.`;
+  const msg = statementText(id);
   const m = v => v === '' ? '' : inr(v);
   modal(`<h2 class="gold" style="margin-top:0">${SHOP.name}</h2><h3>Account Statement - ${esc(p.name)} (${p.id})</h3>
-  <p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">🖨 Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">⬇ Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p>
+  <p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">🖨 Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">⬇ Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
   <div class="grid g4"><div class="card kpi"><small>${p.type === 'vendor' ? 'Purchases (+)' : 'Sales (+)'}</small><b>${inr(l.total)}</b></div><div class="card kpi green"><small>Paid (-)</small><b>${inr(l.paid)}</b></div>
   <div class="card kpi"><small>Returns (-)</small><b>${inr(l.ret)}</b></div><div class="card kpi ${l.balance > 0 ? 'red' : 'green'}"><small>Balance</small><b>${inr(l.balance)}</b></div></div>
   <div class="scroll"><table style="margin-top:12px"><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${h}</th>`).join('')}</tr>
   ${rows.map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td class="r">${m(r[2])}</td><td class="r green">${m(r[3])}</td><td class="r"><b>${inr(r[4])}</b></td></tr>`).join('') || '<tr><td colspan=5 class="mut">No transactions yet</td></tr>'}</table></div>
   <h3 style="margin-top:14px">WhatsApp message (${p.type === 'vendor' ? 'payment update' : od.length ? 'overdue reminder' : 'statement'})</h3><div class="msg">${esc(msg)}</div>
-  <p class="hint">"Send on WhatsApp" sends this statement as a PDF automatically from ${SHOP.owner}. If automatic sending is not set up yet, it opens WhatsApp so you can attach the downloaded PDF.</p>`);
-  window.__stMsg = msg;
+  <p class="hint">"Send on WhatsApp" sends this statement as a PDF straight away from ${fromText()}. If it cannot be sent, the reason is shown at the top.</p>`);
 }
 /* ---------- Returns ---------- */
 /* returnable lines for a customer: only DELIVERED bills; remaining = billed qty - already returned */
@@ -530,17 +630,127 @@ function vReturns() {
 }
 
 /* ---------- Driver route ---------- */
-function vRoute() {
+let routeDriver = '';
+const drivers = () => db.employees.filter(e => e.role === 'Driver');
+/* the chosen driver; if there is only one driver, that one */
+const chosenDriver = () => drivers().find(e => String(e.id) === routeDriver) || (drivers().length === 1 ? drivers()[0] : null);
+function routeStops() {
   const stops = {};
   const add = (city, o) => (stops[city] = stops[city] || []).push(o);
   db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', p: P(b.partyId), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
-  db.returns.filter(r => r.status === 'Pending Pickup').forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', p: P(r.partyId), t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
-  const cities = Object.keys(stops).sort();
-  let text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
+  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', p: P(r.partyId), t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
+  return { stops, cities: Object.keys(stops).sort() };
+}
+function routePdf(driver) {
+  const { stops, cities } = routeStops(), clean = t => String(t ?? '').replace(/×/g, 'x');
+  const { doc, y } = pdfBase('DRIVER ROUTE LIST', [`Date: ${fmtD(today())}`, driver ? `Driver: ${driver.name}` : 'Driver: -']);
+  pdfTable(doc, y, ['Town', 'Task', 'Customer', 'Phone', 'Address', 'Details'], cities.flatMap(c => stops[c].map(s => [c, s.k, s.p.name, s.p.phone || '-', s.p.address || '-', clean(s.t) + (s.late ? ' (DELAYED)' : '')])), null, []);
+  return doc;
+}
+const routeFile = d => `Driver-route-${today()}-${d.id}.pdf`;
+function sendRoute() {
+  const d = chosenDriver();
+  if (!d) return toast('Choose a driver first');
+  if (!phone10(d)) return toast(`No valid mobile number saved for ${d.name}. Add the driver again in Employees with a 10-digit number.`);
+  const { stops, cities } = routeStops(), n = cities.reduce((t, c) => t + stops[c].length, 0);
+  if (!n) return toast('No pending deliveries or pickups to send');
+  const text = `Dear ${d.name}, your ${SHOP.name} route list for ${fmtD(today())} is attached: ${n} stop(s) in ${cities.join(', ')}.`;
+  return sendWhatsApp(routePdf(d), routeFile(d), text, { id: 'DRV-' + d.id, name: d.name, phone: d.phone }, 'route');
+}
+function vRoute() {
+  const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver();
+  const text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
   return `<div class="card"><h3>Today's route — grouped by town so the driver covers each area in one trip</h3>
   ${cities.map(c => `<div class="card" style="margin-bottom:10px"><b class="gd">📍 ${esc(c)}</b> <span class="mut">(${stops[c].length} stop${stops[c].length > 1 ? 's' : ''})</span>
    ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}</div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups 🎉</p>'}
-  <h3>Send to driver</h3><div class="msg">${esc(text)}</div><p><a class="btn" style="text-decoration:none;display:inline-block;background:#25d366" target="_blank" href="${waLink((db.employees.find(e => e.role === 'Driver') || {}).phone || '', text)}">Send to driver on WhatsApp</a></p></div>`;
+  <h3>Send to driver</h3>
+  ${list.length ? `<div class="f" style="max-width:420px"><label>Driver</label><select data-input="driver"><option value="">— select driver —</option>${list.map(e => `<option value="${e.id}" ${d && d.id === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.phone || 'no number')}</option>`).join('')}</select></div>`
+    : '<p class="red">No drivers yet. Add an employee with the role Driver and a mobile number.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees</button></p>'}
+  <div class="msg">${esc(text)}</div>
+  ${cities.length ? `<p><button class="wa" data-act="sendRoute">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="pdfRoute">⬇ Download PDF</button></p><div id="routestatus" data-file="${d ? routeFile(d) : ''}"></div>
+  <p class="hint">The driver receives the route list as a PDF from ${fromText()}. Nothing is sent until you click.</p>` : ''}</div>`;
+}
+
+/* ---------- Due reminders ---------- */
+let dueMode = 'overdue', bulkBusy = false;
+const sentToday = {};
+function dueList() {
+  return db.parties.filter(p => p.type === 'customer').map(p => { const l = ledger(p.id); return { p, l, od: dueNow(l), late: Math.max(0, ...l.bills.filter(isOver).map(overDays)) }; })
+    .filter(x => dueMode === 'overdue' ? x.od > 0 : x.l.balance > 0.005).sort((a, b) => b.od - a.od || b.l.balance - a.l.balance);
+}
+const sendStatement = id => sendWhatsApp(statementPdf(id), 'Statement-' + id + '.pdf', statementText(id), P(id), 'statement');
+function vDues() {
+  const L = dueList();
+  return `<div class="card"><div class="rtabs"><button class="sm ${dueMode === 'overdue' ? '' : 'ghost'}" data-act="dueMode" data-v="overdue">Overdue only</button><button class="sm ${dueMode === 'all' ? '' : 'ghost'}" data-act="dueMode" data-v="all">All with balance due</button></div>
+  <p>${L.length} customer(s) · Balance due <b>${inr(L.reduce((t, x) => t + x.l.balance, 0))}</b> · Overdue <b class="red">${inr(L.reduce((t, x) => t + x.od, 0))}</b></p>
+  <p class="hint">Each customer receives a PDF with their complete transaction history and due amount.</p>
+  ${L.length ? `<button class="wa" data-act="remindAll">Send to all ${L.length} on WhatsApp</button>` : ''}<div id="bulkstatus"></div></div>
+  <div class="card scroll" style="margin-top:14px"><table><tr><th>Customer</th><th>Mobile</th><th class="r">Balance due</th><th class="r">Overdue</th><th class="r">Days late</th><th></th></tr>
+  ${L.map(x => `<tr class="${x.od > 0 ? 'overdue' : ''}"><td><b>${esc(x.p.name)}</b><br><small class="mut">${x.p.id} · ${esc(x.p.city)}</small></td><td>${phone10(x.p) || tag('No number', 'gold')}</td><td class="r">${inr(x.l.balance)}</td><td class="r">${inr(x.od)}</td><td class="r">${x.od > 0 ? x.late : '-'}</td>
+  <td><button class="sm" data-act="shareSt" data-v="${x.p.id}">Send PDF</button> <button class="sm ghost" data-act="statement" data-v="${x.p.id}">View</button>${sentToday[x.p.id] === today() ? ' ' + tag('Sent today', 'green') : ''}</td></tr>`).join('') || '<tr><td colspan=6 class="mut">No dues 🎉</td></tr>'}</table></div>`;
+}
+async function remindAll() {
+  if (bulkBusy) return toast('Reminders are already being sent');
+  if (!sender()) return toast(NO_SENDER);
+  const L = dueList().filter(x => phone10(x.p) && sentToday[x.p.id] !== today());
+  if (!L.length) return toast('Nobody left to send to (no mobile number, or already sent today)');
+  if (!confirm(`Send statement PDF with due amount to ${L.length} customer(s) on WhatsApp from ${SHOP.owner}?\n\n` + L.map(x => `${x.p.name} - ${phone10(x.p)}`).join('\n'))) return;
+  bulkBusy = true; let ok = 0; const failed = [];
+  const show = t => { const el = $('#bulkstatus'); if (el) { el.className = 'wastatus'; el.textContent = t; } };
+  for (const [n, x] of L.entries()) {
+    show(`Sending ${n + 1} of ${L.length}: ${x.p.name}...`);
+    const err = await apiSend(statementPdf(x.p.id), 'Statement-' + x.p.id + '.pdf', statementText(x.p.id), x.p, 'reminder');
+    if (err) failed.push(`${x.p.name}: ${err}`); else { ok++; sentToday[x.p.id] = today(); }
+    if (err && !ok && failed.length >= 2) break; // sending is clearly not working: stop early
+  }
+  bulkBusy = false; if (page === 'dues') render();
+  const left = L.length - ok - failed.length;
+  show(`Sent ${ok} of ${L.length}.` + (failed.length ? ' Not sent — ' + failed.join('; ') : '') + (left ? `. Stopped; ${left} not tried.` : ''));
+}
+
+/* ---------- Admin profiles ---------- */
+const LEVELS = ['Owner', 'Staff'];
+let adminEdit = null;
+async function removeStaffRow(id) {
+  await saving;
+  const { error } = await sb.from('employees').delete().eq('id', id);
+  if (error) { toast('Delete failed: ' + error.message); return false; }
+  delete snap['employees:' + id]; return true;
+}
+function renderOwner() {
+  const a = sender(), el = $('#ownerbox'), bot = $('#botfrom');
+  if (el) el.textContent = a ? `${a.name} (${a.level})` : 'WhatsApp number';
+  if ($('#ownerphone')) $('#ownerphone').textContent = SHOP.owner || 'Not set';
+  if (bot) bot.textContent = 'WhatsApp number: ' + (SHOP.owner || 'Not set');
+}
+function saveAdmin(d, id) {
+  const name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
+  if (!name) return toast('Enter the name');
+  if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number');
+  if (pnid && !/^\d{5,25}$/.test(pnid)) return toast('Phone number ID must contain digits only (it is not the mobile number or the token)');
+  if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another profile already uses this number');
+  let a = db.admins.find(x => x.id == id);
+  if (a && a.phone !== phone && pnid && pnid === a.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
+  const makeSender = !!d.sender || !db.admins.some(x => x.sender && x !== a);
+  if (!a) { a = { id: Date.now() }; db.admins.push(a); }
+  Object.assign(a, { name, phone, level: LEVELS.includes(d.level) ? d.level : 'Staff', pnid });
+  if (makeSender) db.admins.forEach(x => x.sender = x === a); else a.sender = false;
+  adminEdit = null; save(); render(); toast('Profile saved');
+}
+function vAdmin() {
+  const e = db.admins.find(a => a.id === adminEdit) || {};
+  return `<div class="grid g2"><div class="card"><h3>${e.id ? 'Edit profile' : 'Add admin profile'}</h3><form data-form="saveAdmin" data-id="${e.id || ''}">
+  <div class="f"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
+  <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number" required></div>
+  <div class="f"><label>Level</label><select name="level">${LEVELS.map(l => `<option ${(e.level || 'Owner') === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+  <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(e.pnid)}"></div>
+  <label class="chk"><input type="checkbox" name="sender" ${e.sender || !db.admins.length ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label>
+  <button>${e.id ? 'Save changes' : 'Add profile'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelAdmin">Cancel</button>' : ''}</form></div>
+  <div class="card"><h3>Profiles (${db.admins.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (add a profile before sending)'}</p>
+  <p class="hint">To replace the number, press Edit, or add a new profile and choose "Use for WhatsApp".</p>
+  <div class="scroll"><table><tr><th>Name</th><th>Mobile</th><th>Level</th><th></th></tr>
+  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}</td><td>${esc(a.phone)}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
+  <p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
 }
 
 /* ---------- Staff ---------- */
@@ -626,17 +836,24 @@ const ACT = {
   periodApply: () => { const from = $('#pfrom').value, to = $('#pto').value; if (!from || !to) return toast('Choose both From and To dates'); if (from > to) return toast('From date must be before To date'); if ((new Date(to) - new Date(from)) / 864e5 > 3660) return toast('Choose a range of 10 years or less'); Object.assign(per, { key: 'custom', from, to }); render(); },
   rtab: v => { rpt.tab = v; render(); }, rprint: () => printDoc(reportDoc(reportData())), rpdf: () => { const r = reportData(); reportPdf(r).save(r.title.replace(/\W+/g, '-') + '.pdf'); }, rcsv: () => downloadCsv(reportData()),
   printInv: v => printDoc(invoiceDoc(db.bills.find(b => b.id === v))), pdfInv: v => invoicePdf(db.bills.find(b => b.id === v)).save(v + '.pdf'),
-  shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', `${SHOP.name} - ${p.type === 'vendor' ? 'purchase bill' : 'invoice'} ${v} dated ${fmtD(b.date)}: total ${inr(b.total)}, balance ${inr(dueOf(b))}. PDF attached.`, p, 'invoice'); },
+  shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', invoiceText(b), p, 'invoice'); },
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
-  shareSt: v => sendWhatsApp(statementPdf(v), 'Statement-' + v + '.pdf', window.__stMsg || 'Account statement attached.', P(v), 'statement'),
-  go: v => go(v), billf: v => { billFilter = v; render(); }, closeModal, print: () => window.print(), addRow,
+  shareSt: v => sendStatement(v),
+  manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); },
+  go: v => go(v), billf: v => { billFilter = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
+  delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
+  editBill: editBillModal, delBill: deleteBill, sendRoute,
+  pdfRoute: () => routePdf(chosenDriver()).save('Driver-route-' + today() + '.pdf'),
   pick: (v, el) => { sel[el.dataset.t] = v; render(); },
   pickPlace: (v, el) => { const f = el.closest('form'); f.querySelector('[name=city]').value = v; const st = el.dataset.s, sel = f.querySelector('select[name=state]'); if (sel && st && [...sel.options].some(o => o.value === st)) sel.value = st; $('#sug').innerHTML = ''; },
   newParty: v => modal(partyForm(v)), editParty: v => modal(partyForm(P(v).type, P(v))),
   invoice: invoiceModal, pay: payModal, statement: statementModal,
   deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
-  delStaff: v => { db.employees = db.employees.filter(e => e.id != v); save(); render(); }
+  delStaff: async v => { const e = db.employees.find(x => x.id == v); if (!e || !confirm(`Delete employee ${e.name}?`)) return; if (await removeStaffRow(e.id)) { db.employees = db.employees.filter(x => x !== e); render(); } },
+  editAdmin: v => { adminEdit = +v; render(); }, cancelAdmin: () => { adminEdit = null; render(); },
+  useSender: v => { const a = db.admins.find(x => x.id == v); if (!confirm(`Use ${a.phone} (${a.name}) as the WhatsApp and invoice number?`)) return; db.admins.forEach(x => x.sender = x === a); save(); render(); toast('WhatsApp number changed to ' + a.phone); },
+  delAdmin: async v => { const a = db.admins.find(x => x.id == v); if (a.sender && db.admins.length > 1) return toast('Choose another WhatsApp sender before deleting this profile'); if (!confirm(`Delete profile ${a.name}?`)) return; if (await removeStaffRow(a.id)) { db.admins = db.admins.filter(x => x !== a); adminEdit = null; render(); } }
 };
 document.addEventListener('focusin', e => { if (e.target.dataset?.input === 'place') showSug(e.target); });
 document.addEventListener('click', e => { if (!e.target.closest('.placebox')) { const sb = $('#sug'); if (sb) sb.innerHTML = ''; } const el = e.target.closest('[data-act]'); if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el.dataset.v, el); });
@@ -647,6 +864,7 @@ document.addEventListener('input', e => {
   if (k === 'rpt') { const t = e.target; rpt[t.dataset.k] = t.type === 'checkbox' ? t.checked : t.value; const pos = t.selectionStart, kk = t.dataset.k; render(); if (kk === 'q') { const i = $('[data-k=q]'); i.focus(); try { i.setSelectionRange(pos, pos); } catch (_) {} } }
   if (k === 'place') showSug(e.target);
   if (k === 'pmonth' && e.target.value) { per.key = e.target.value; render(); }
+  if (k === 'driver') { routeDriver = e.target.value; render(); }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') $('#retLines').innerHTML = retTable(e.target.value);
@@ -663,10 +881,12 @@ document.addEventListener('submit', e => {
   const d = Object.fromEntries(new FormData(e.target)), id = e.target.dataset.id;
   if (f === 'createParty') { const type = e.target.dataset.type; const nid = addParty({ ...d, type }); save(); closeModal(); sel[type] = nid; render(); toast('Created ' + nid); }
   if (f === 'saveParty') { Object.assign(P(id), d, { tol: +d.tol }); save(); closeModal(); render(); toast('Saved'); }
+  if (f === 'saveAdmin') return saveAdmin(d, id);
   if (f === 'createStaff') { db.employees.push({ id: Date.now(), ...d }); save(); render(); toast('Employee added'); }
   if (f === 'pay') { db.bills.find(b => b.id === id).pays.push({ date: d.date, amt: +d.amt }); save(); closeModal(); render(); toast('Payment recorded'); }
+  if (f === 'editBill') return saveBillEdit(d, id);
   if (f === 'createBill') {
-    const items = [...document.querySelectorAll('#items tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value })).filter(i => (i.code || i.desc) && i.qty > 0);
+    const items = readItems('#items');
     if (!items.length) return toast('Add at least one item');
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
     const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billFilter = kind; go('bills'); invoiceModal(bid);

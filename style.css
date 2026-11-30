@@ -159,3 +159,18 @@ table.rt th{background:#fbf1d2}table.rt tfoot td{font-weight:700;background:#fdf
 .hbar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hbar div{grid-column:1/-1;height:10px}.hbar i{display:block;height:100%;border-radius:0 4px 4px 0;min-width:3px}
 @media(max-width:600px){.pblock{grid-template-columns:minmax(0,1fr);gap:4px}.pline{grid-template-columns:78px minmax(0,1fr) 84px;gap:6px}}
+
+/* ---------- WhatsApp status + chat assistant ---------- */
+.wastatus{margin:0 0 10px;padding:10px 12px;border-radius:9px;background:#fdf1c8;border:1px solid var(--gold);font-size:14px}.wastatus.ok{background:#e3f6ec;border-color:var(--green)}.wastatus.bad{background:#fde8e9;border-color:var(--red)}
+#bulkstatus:not(:empty){margin-top:10px}
+#botbtn{position:fixed;right:18px;bottom:18px;width:56px;height:56px;border-radius:50%;font-size:24px;padding:0;z-index:40}
+#botbtn:hover{transform:scale(1.06)}
+#bot{position:fixed;right:18px;bottom:84px;width:min(360px,calc(100vw - 24px));height:min(500px,calc(100vh - 110px));background:var(--paper);border:2px solid var(--gold);border-radius:14px;box-shadow:0 12px 40px #3a2a1244;z-index:40;display:flex;flex-direction:column}
+#bot.hidden{display:none}
+.bothd{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--gold2)}
+#botlog{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.bm{padding:8px 11px;border-radius:12px;max-width:90%;white-space:pre-line;overflow-wrap:anywhere}
+.bm.bot{background:#fbf1d2;align-self:flex-start;border-bottom-left-radius:3px}.bm.me{background:#e3f6ec;align-self:flex-end;border-bottom-right-radius:3px}
+.bm .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;white-space:normal}
+#botform{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line)}#botform input{flex:1;min-width:0}
+#toast{bottom:86px}
