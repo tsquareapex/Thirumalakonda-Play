@@ -618,15 +618,25 @@ function retTable(pid) {
     : '<p class="mut">No returnable items — nothing delivered yet, or everything delivered has already been returned.</p>')
     + (pend ? `<p class="hint">${pend} bill(s) for this customer are not marked Delivered yet; items can be returned only after delivery.</p>` : '');
 }
+let retSel = ''; // customer chosen on the Returns page; filters both the item list and the register
+/* status filter for the register; a delayed return is also still pending pickup */
+const RET_STATUS = [['all', 'All', () => true], ['pending', 'Pending Pickup', r => r.status === 'Pending Pickup'], ['delayed', 'Delayed', r => retDelayed(r)], ['picked', 'Picked', r => r.status === 'Picked']];
+let retStatus = 'all';
+function retRegister(pid) {
+  const mine = db.returns.filter(r => !pid || r.partyId === pid), chosen = RET_STATUS.find(x => x[0] === retStatus);
+  const list = mine.filter(chosen[2]).reverse();
+  return `<h3>Return register — ${pid ? esc(P(pid)?.name) : 'all customers'} (${list.length})</h3>
+   <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${RET_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === retStatus ? '' : 'ghost'}" aria-pressed="${k === retStatus}" data-act="retStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div><table><tr><th>ID</th><th>Customer</th><th>Item</th><th class="r">Credit</th><th>Status</th><th></th></tr>
+   ${list.map(r => `<tr class="${retDelayed(r) ? 'overdue' : ''}"><td>${r.id}<br><small class="mut">${fmtD(r.date)}</small></td><td>${esc(P(r.partyId)?.name)}<br><small class="mut">${esc(P(r.partyId)?.city)}</small></td>
+   <td>${esc(r.item)} ×${r.qty}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
+   <td>${r.status === 'Pending Pickup' ? `<button class="sm" data-act="picked" data-v="${r.id}">Picked ✓</button>` : ''}</td></tr>`).join('') || `<tr><td colspan=6 class="mut">${retStatus !== 'all' ? 'No ' + chosen[1].toLowerCase() + ' returns' : pid ? 'No returns for this customer' : 'No returns'}${pid && retStatus !== 'all' ? ' for this customer' : ''}</td></tr>`}</table>`;
+}
 function vReturns() {
   const cs = db.parties.filter(p => p.type === 'customer');
   return `<div class="grid"><div class="card"><h3>Record material returned by customer (add several items at once)</h3><form data-form="createReturn">
-   <div class="f" style="max-width:420px"><label>Customer</label><select name="party" data-input="retParty" required><option value="">— select —</option>${cs.map(c => `<option value="${c.id}">${esc(c.name)} (${c.id})</option>`).join('')}</select></div>
-   <div id="retLines">${retTable('')}</div></form></div>
-   <div class="card scroll"><h3>Return register</h3><table><tr><th>ID</th><th>Customer</th><th>Item</th><th class="r">Credit</th><th>Status</th><th></th></tr>
-   ${db.returns.slice().reverse().map(r => `<tr class="${retDelayed(r) ? 'overdue' : ''}"><td>${r.id}<br><small class="mut">${fmtD(r.date)}</small></td><td>${esc(P(r.partyId)?.name)}<br><small class="mut">${esc(P(r.partyId)?.city)}</small></td>
-   <td>${esc(r.item)} ×${r.qty}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
-   <td>${r.status === 'Pending Pickup' ? `<button class="sm" data-act="picked" data-v="${r.id}">Picked ✓</button>` : ''}</td></tr>`).join('') || '<tr><td colspan=6 class="mut">No returns</td></tr>'}</table></div></div>`;
+   <div class="f" style="max-width:420px"><label>Customer</label><select name="party" data-input="retParty" required><option value="">— select —</option>${cs.map(c => `<option value="${c.id}" ${c.id === retSel ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select></div>
+   <div id="retLines">${retTable(retSel)}</div></form></div>
+   <div class="card scroll" id="retRegister">${retRegister(retSel)}</div></div>`;
 }
 
 /* ---------- Driver route ---------- */
@@ -842,7 +852,7 @@ const ACT = {
   manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); },
   go: v => go(v), billf: v => { billFilter = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
   delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
-  editBill: editBillModal, delBill: deleteBill, sendRoute,
+  editBill: editBillModal, delBill: deleteBill, retStatus: v => { retStatus = v; $('#retRegister').innerHTML = retRegister(retSel); }, sendRoute,
   pdfRoute: () => routePdf(chosenDriver()).save('Driver-route-' + today() + '.pdf'),
   pick: (v, el) => { sel[el.dataset.t] = v; render(); },
   pickPlace: (v, el) => { const f = el.closest('form'); f.querySelector('[name=city]').value = v; const st = el.dataset.s, sel = f.querySelector('select[name=state]'); if (sel && st && [...sel.options].some(o => o.value === st)) sel.value = st; $('#sug').innerHTML = ''; },
@@ -867,7 +877,7 @@ document.addEventListener('input', e => {
   if (k === 'driver') { routeDriver = e.target.value; render(); }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
-  if (k === 'retParty') $('#retLines').innerHTML = retTable(e.target.value);
+  if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
   if (k === 'retQty') {
     const l = retCache[+e.target.dataset.i]; let v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) v = 0;
