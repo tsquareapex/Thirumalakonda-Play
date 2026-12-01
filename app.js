@@ -113,7 +113,7 @@ const retDelayed = r => r.status === 'Pending Pickup' && today() > addDays(r.dat
 const NAV = [['dash', '📊 Customer Dashboard'], ['sdash', '🏭 Supplier Dashboard'], ['customers', '👥 Customers'], ['vendors', '🚛 Suppliers'],
   ['bill', '🧾 Customer Bill'], ['sbill', '🧾 Supplier Bill'], ['bills', '📚 All Bills'], ['returns', '↩️ Returns'],
   ['dues', '🔔 Due Reminders'], ['route', '🚚 Driver Route'], ['staff', '🧑‍🔧 Employees'], ['reports', '📈 Reports'], ['admin', '👤 Admin Profile']];
-let page = 'dash', sel = { customer: null, vendor: null }, filt = '', billFilter = 'all';
+let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
 const go = p => { page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
 function modal(html) { $('#mbody').innerHTML = html; $('#modal').classList.remove('hidden'); }
@@ -296,7 +296,7 @@ function partyDetail(id, r) {
   ${r ? `<p class="hint">Outstanding today, all dates: <b>${inr(l.outstanding)}</b></p>` : ''}
   <div class="scroll"><table><tr><th>Bill</th><th>Date</th><th class="r">Total</th>${isC ? '<th class="r">Returns</th>' : ''}<th class="r">Paid</th><th class="r">Due</th><th></th></tr>
   ${l.bills.slice().reverse().map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td class="r">${inr(b.total)}</td>${isC ? `<td class="r">${retCell(b)}</td>` : ''}<td class="r">${inr(paidOf(b))}</td>
-    <td class="r">${dueCell(b)}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : payTag(b) + ' '}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
+    <td class="r">${dueCell(b)}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green') + ' '}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
   ${l.rets.length ? `<h3 style="margin-top:14px">Returns</h3>` + l.rets.map(r => `<div>${r.id} · ${esc(r.item)} ×${r.qty} · ${inr(r.amount)} ${tag(r.status, r.status === 'Pending Pickup' ? 'gold' : 'green')}</div>`).join('') : ''}`;
 }
 
@@ -406,24 +406,26 @@ async function deleteBill(id) {
 }
 const retCell = b => retOf(b) > 0 ? '− ' + inr(retOf(b)) : '—';
 const dueCell = b => inr(dueOf(b)) + (creditOf(b) > 0 ? `<br><small class="mut">Credit ${inr(creditOf(b))}</small>` : '');
-/* "Paid" needs money received; a bill cancelled out only by returns says so */
-const payState = b => dueOf(b) > 0 ? 'due' : paidOf(b) <= 0 && retOf(b) > 0 ? 'returned' : 'paid';
-const payTag = b => ({ paid: tag('Paid', 'green'), returned: tag('Returned', 'gold'), due: tag('Payment pending', isOver(b) ? 'red' : 'gold') + (isOver(b) ? '<br>' + tag('OVERDUE', 'red') : '') })[payState(b)];
-const BILL_STATUS = [['all', 'All', () => true], ['delivery', 'Delivery pending', b => b.delivery !== 'Delivered'], ['due', 'Payment pending', b => payState(b) === 'due'], ['paid', 'Paid', b => payState(b) === 'paid']];
-let billStatus = 'all';
+/* each bill has exactly one status: goods not delivered yet, or delivered with / without money still due */
+const BILL_STATUS = { pending: ['Pending', 'gold'], unpaid: ['Delivered - not paid', 'red'], paid: ['Delivered & paid', 'green'] };
+const statusOf = b => b.delivery !== 'Delivered' ? 'pending' : dueOf(b) > 0 ? 'unpaid' : 'paid';
+let billStatus = 'all', billParty = ''; // billParty '' = every customer and supplier
 function vBills() {
-  const mine = db.bills.filter(b => billFilter === 'all' || P(b.partyId)?.type === billFilter), chosen = BILL_STATUS.find(x => x[0] === billStatus);
-  const bs = mine.filter(chosen[2]).reverse();
+  const mine = db.bills.filter(b => !billParty || b.partyId === billParty);
+  const bs = mine.filter(b => billStatus === 'all' || statusOf(b) === billStatus).reverse();
+  const count = k => mine.filter(b => k === 'all' || statusOf(b) === k).length;
+  const cs = db.parties.filter(p => p.type === 'customer').sort((a, b) => a.name.localeCompare(b.name));
   const sum = f => bs.reduce((t, b) => t + f(b), 0);
-  const fb = (k, l) => `<button class="sm ${billFilter === k ? '' : 'ghost'}" data-act="billf" data-v="${k}">${l}</button> `;
-  return `<div class="card scroll"><p>${fb('all', 'All bills')}${fb('customer', 'Customer bills')}${fb('vendor', 'Supplier bills')}</p>
-  <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${BILL_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === billStatus ? '' : 'ghost'}" aria-pressed="${k === billStatus}" data-act="billStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div>
-  <p>${bs.length} bill(s) · Total <b>${inr(sum(b => b.total))}</b> · Returns <b>${inr(sum(retOf))}</b> · Paid <b>${inr(sum(paidOf))}</b> · Due <b class="red">${inr(sum(dueOf))}</b></p>
-  <table><tr><th>Bill</th><th>Date</th><th>Party</th><th class="r">Total</th><th class="r">Return deducted</th><th class="r">Paid</th><th class="r">Due</th><th>Payment status</th><th>Delivery / Receipt</th><th></th></tr>
-  ${bs.map(b => { const p = P(b.partyId), sup = p?.type === 'vendor'; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td>${esc(p?.name)} ${sup ? tag('Supplier', 'gold') : ''}</td>
-  <td class="r">${inr(b.total)}</td><td class="r">${retCell(b)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${payTag(b)}</td><td>${tag(b.delivery === 'Delivered' ? (sup ? 'Received' : 'Delivered') : (sup ? 'Not received' : 'Pending'), b.delivery === 'Delivered' ? 'green' : 'gold')}</td>
-  <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
-  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=10 class="mut">${billStatus === 'all' ? 'No bills' : 'No bills with status "' + chosen[1] + '"'}</td></tr>`}</table></div>`;
+  return `<div class="card scroll"><div class="billbar"><label for="billparty">Customer</label>
+  <select id="billparty" data-input="billParty"><option value="">All customers and suppliers</option>${cs.map(c => `<option value="${c.id}" ${c.id === billParty ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select>
+  <label for="billstatus">Status</label>
+  <select id="billstatus" data-input="billStatus">${[['all', 'All bills'], ...Object.entries(BILL_STATUS).map(([k, v]) => [k, v[0]])].map(([k, l]) => `<option value="${k}" ${k === billStatus ? 'selected' : ''}>${l} (${count(k)})</option>`).join('')}</select>
+  <span class="mut">Due on these bills: <b class="red">${inr(sum(dueOf))}</b></span></div>
+  <table class="bills"><tr><th>Bill</th><th>Date</th><th>Party</th><th class="r">Total</th><th class="r">Return deducted</th><th class="r">Paid</th><th class="r">Due</th><th>Status</th><th></th></tr>
+  ${bs.map(b => { const p = P(b.partyId), sup = p?.type === 'vendor', [label, colour] = BILL_STATUS[statusOf(b)]; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td class="nw">${b.id}</td><td class="nw">${fmtD(b.date)}</td><td>${esc(p?.name)} ${sup ? tag('Supplier', 'gold') : ''}</td>
+  <td class="r">${inr(b.total)}</td><td class="r">${retCell(b)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${tag(label, colour)}</td>
+  <td class="acts">${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
+  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=9 class="mut">${(billStatus === 'all' ? 'No bills' : 'No bills with status "' + BILL_STATUS[billStatus][0] + '"') + (billParty ? ' for this customer' : '')}</td></tr>`}</table></div>`;
 }
 /* ---------- Documents: print layout, PDF, WhatsApp share ---------- */
 const rs = n => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -866,7 +868,7 @@ const ACT = {
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
   shareSt: v => sendStatement(v),
   manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); },
-  go: v => go(v), billf: v => { billFilter = v; render(); }, billStatus: v => { billStatus = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
+  go: v => go(v), closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
   delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
   editBill: editBillModal, delBill: deleteBill, retStatus: v => { retStatus = v; $('#retRegister').innerHTML = retRegister(retSel); }, sendRoute,
   pdfRoute: () => routePdf(chosenDriver()).save('Driver-route-' + today() + '.pdf'),
@@ -890,6 +892,8 @@ document.addEventListener('input', e => {
   if (k === 'rpt') { const t = e.target; rpt[t.dataset.k] = t.type === 'checkbox' ? t.checked : t.value; const pos = t.selectionStart, kk = t.dataset.k; render(); if (kk === 'q') { const i = $('[data-k=q]'); i.focus(); try { i.setSelectionRange(pos, pos); } catch (_) {} } }
   if (k === 'place') showSug(e.target);
   if (k === 'pmonth' && e.target.value) { per.key = e.target.value; render(); }
+  if (k === 'billStatus') { billStatus = e.target.value; render(); $('#billstatus').focus(); }
+  if (k === 'billParty') { billParty = e.target.value; render(); $('#billparty').focus(); }
   if (k === 'driver') { routeDriver = e.target.value; render(); }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
@@ -915,7 +919,7 @@ document.addEventListener('submit', e => {
     const items = readItems('#items');
     if (!items.length) return toast('Add at least one item');
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
-    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billFilter = kind; billStatus = 'all'; go('bills'); invoiceModal(bid);
+    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billStatus = 'all'; billParty = ''; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
     const lines = returnLines(d.party), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
