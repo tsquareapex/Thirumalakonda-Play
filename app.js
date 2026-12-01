@@ -92,7 +92,12 @@ function addBill(partyId, date, items, paid, delivery) {
 /* ---------- ledger helpers ---------- */
 const P = id => db.parties.find(p => p.id === id);
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
-const dueOf = b => b.total - paidOf(b);
+/* returns are credited against the bill the goods came from */
+const retOf = b => db.returns.filter(r => r.billId === b.id).reduce((s, r) => s + r.amount, 0);
+const money = n => Math.round(n * 100) / 100;
+const dueOf = b => Math.max(0, money(b.total - retOf(b) - paidOf(b)));
+/* money to give back: payments and returns together are more than the bill */
+const creditOf = b => Math.max(0, money(paidOf(b) + retOf(b) - b.total));
 const isOver = b => { const p = P(b.partyId); return dueOf(b) > 0 && today() > addDays(b.date, p ? p.tol : 5); };
 const overDays = b => Math.floor((new Date(today()) - new Date(addDays(b.date, P(b.partyId).tol))) / 864e5);
 function ledger(pid) {
@@ -100,7 +105,7 @@ function ledger(pid) {
   const total = bills.reduce((s, b) => s + b.total, 0), paid = bills.reduce((s, b) => s + paidOf(b), 0);
   const ret = rets.reduce((s, r) => s + r.amount, 0);
   const overdue = bills.filter(isOver).reduce((s, b) => s + dueOf(b), 0);
-  return { bills, rets, total, paid, ret, balance: total - paid - ret, overdue, isOver: bills.some(isOver) && total - paid - ret > 0 };
+  return { bills, rets, total, paid, ret, balance: money(total - paid - ret), overdue, isOver: bills.some(isOver) && money(total - paid - ret) > 0 };
 }
 const retDelayed = r => r.status === 'Pending Pickup' && today() > addDays(r.date, 2);
 
@@ -289,9 +294,9 @@ function partyDetail(id, r) {
   </div>
   <p style="font-size:18px">${r ? 'Balance for this period' : 'Balance ' + (isC ? 'to receive' : 'to pay')}: <b class="${l.balance > 0 ? 'red' : 'green'}">${inr(l.balance)}</b></p>
   ${r ? `<p class="hint">Outstanding today, all dates: <b>${inr(l.outstanding)}</b></p>` : ''}
-  <div class="scroll"><table><tr><th>Bill</th><th>Date</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th></th></tr>
-  ${l.bills.slice().reverse().map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td>
-    <td class="r">${inr(dueOf(b))}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green')}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=6 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
+  <div class="scroll"><table><tr><th>Bill</th><th>Date</th><th class="r">Total</th>${isC ? '<th class="r">Returns</th>' : ''}<th class="r">Paid</th><th class="r">Due</th><th></th></tr>
+  ${l.bills.slice().reverse().map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td class="r">${inr(b.total)}</td>${isC ? `<td class="r">${retCell(b)}</td>` : ''}<td class="r">${inr(paidOf(b))}</td>
+    <td class="r">${dueCell(b)}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : payTag(b) + ' '}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
   ${l.rets.length ? `<h3 style="margin-top:14px">Returns</h3>` + l.rets.map(r => `<div>${r.id} · ${esc(r.item)} ×${r.qty} · ${inr(r.amount)} ${tag(r.status, r.status === 'Pending Pickup' ? 'gold' : 'green')}</div>`).join('') : ''}`;
 }
 
@@ -399,15 +404,26 @@ async function deleteBill(id) {
     closeModal(); render(); toast(id + ' deleted');
   } finally { deletingBills.delete(id); }
 }
+const retCell = b => retOf(b) > 0 ? '− ' + inr(retOf(b)) : '—';
+const dueCell = b => inr(dueOf(b)) + (creditOf(b) > 0 ? `<br><small class="mut">Credit ${inr(creditOf(b))}</small>` : '');
+/* "Paid" needs money received; a bill cancelled out only by returns says so */
+const payState = b => dueOf(b) > 0 ? 'due' : paidOf(b) <= 0 && retOf(b) > 0 ? 'returned' : 'paid';
+const payTag = b => ({ paid: tag('Paid', 'green'), returned: tag('Returned', 'gold'), due: tag('Payment pending', isOver(b) ? 'red' : 'gold') + (isOver(b) ? '<br>' + tag('OVERDUE', 'red') : '') })[payState(b)];
+const BILL_STATUS = [['all', 'All', () => true], ['delivery', 'Delivery pending', b => b.delivery !== 'Delivered'], ['due', 'Payment pending', b => payState(b) === 'due'], ['paid', 'Paid', b => payState(b) === 'paid']];
+let billStatus = 'all';
 function vBills() {
-  const bs = db.bills.slice().reverse().filter(b => billFilter === 'all' || P(b.partyId)?.type === billFilter);
+  const mine = db.bills.filter(b => billFilter === 'all' || P(b.partyId)?.type === billFilter), chosen = BILL_STATUS.find(x => x[0] === billStatus);
+  const bs = mine.filter(chosen[2]).reverse();
+  const sum = f => bs.reduce((t, b) => t + f(b), 0);
   const fb = (k, l) => `<button class="sm ${billFilter === k ? '' : 'ghost'}" data-act="billf" data-v="${k}">${l}</button> `;
   return `<div class="card scroll"><p>${fb('all', 'All bills')}${fb('customer', 'Customer bills')}${fb('vendor', 'Supplier bills')}</p>
-  <table><tr><th>Bill</th><th>Date</th><th>Party</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th>Delivery / Receipt</th><th></th></tr>
+  <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${BILL_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === billStatus ? '' : 'ghost'}" aria-pressed="${k === billStatus}" data-act="billStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div>
+  <p>${bs.length} bill(s) · Total <b>${inr(sum(b => b.total))}</b> · Returns <b>${inr(sum(retOf))}</b> · Paid <b>${inr(sum(paidOf))}</b> · Due <b class="red">${inr(sum(dueOf))}</b></p>
+  <table><tr><th>Bill</th><th>Date</th><th>Party</th><th class="r">Total</th><th class="r">Return deducted</th><th class="r">Paid</th><th class="r">Due</th><th>Payment status</th><th>Delivery / Receipt</th><th></th></tr>
   ${bs.map(b => { const p = P(b.partyId), sup = p?.type === 'vendor'; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td>${esc(p?.name)} ${sup ? tag('Supplier', 'gold') : ''}</td>
-  <td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${inr(dueOf(b))}</td><td>${tag(b.delivery === 'Delivered' ? (sup ? 'Received' : 'Delivered') : (sup ? 'Not received' : 'Pending'), b.delivery === 'Delivered' ? 'green' : 'gold')}</td>
+  <td class="r">${inr(b.total)}</td><td class="r">${retCell(b)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${payTag(b)}</td><td>${tag(b.delivery === 'Delivered' ? (sup ? 'Received' : 'Delivered') : (sup ? 'Not received' : 'Pending'), b.delivery === 'Delivered' ? 'green' : 'gold')}</td>
   <td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
-  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan=8 class="mut">No bills</td></tr>'}</table></div>`;
+  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=10 class="mut">${billStatus === 'all' ? 'No bills' : 'No bills with status "' + chosen[1] + '"'}</td></tr>`}</table></div>`;
 }
 /* ---------- Documents: print layout, PDF, WhatsApp share ---------- */
 const rs = n => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -431,8 +447,8 @@ function invoiceDoc(b) {
   ${partyBlock(p)}
   <table class="pd-t"><thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>
   ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="5" class="r">Total</td><td class="r">${inr(b.total)}</td></tr><tr><td colspan="5" class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
-  <tr class="pd-big"><td colspan="5" class="r">Balance due</td><td class="r">${inr(dueOf(b))}</td></tr></tfoot></table>
+  </tbody><tfoot><tr><td colspan="5" class="r">Total</td><td class="r">${inr(b.total)}</td></tr>${retOf(b) > 0 ? `<tr><td colspan="5" class="r">Less: returns</td><td class="r">${inr(retOf(b))}</td></tr>` : ''}<tr><td colspan="5" class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
+  ${creditOf(b) > 0 ? `<tr><td colspan="5" class="r">Credit to adjust</td><td class="r">${inr(creditOf(b))}</td></tr>` : ''}<tr class="pd-big"><td colspan="5" class="r">Balance due</td><td class="r">${inr(dueOf(b))}</td></tr></tfoot></table>
   <p><b>Amount in words:</b> ${inWords(b.total)} Rupees Only</p>
   <p class="pd-note">Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy. Thank you for your business!</p>
   <div class="pd-sign"><div>Customer signature</div><div>For ${SHOP.name}</div></div></div>`;
@@ -481,7 +497,7 @@ function invoicePdf(b) {
   const p = P(b.partyId), { doc, y } = pdfBase(p.type === 'vendor' ? 'PURCHASE BILL' : 'TAX INVOICE', [`Bill No: ${b.id}     Date: ${fmtD(b.date)}`, `${p.name} (${p.id})`, `${p.address} ${p.city}, ${p.state}   Phone: ${p.phone || '-'}`]);
   let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Qty', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, rs(i.price), rs(i.qty * i.price)]),
     ['', '', '', '', 'Total', rs(b.total)], [3, 4, 5]);
-  doc.setFontSize(10); doc.text(`Paid: ${rs(paidOf(b))}     Balance due: ${rs(dueOf(b))}`, 40, e + 22); doc.text('Amount in words: ' + inWords(b.total) + ' Rupees Only', 40, e + 38);
+  doc.setFontSize(10); doc.text((retOf(b) > 0 ? `Returns: ${rs(retOf(b))}     ` : '') + `Paid: ${rs(paidOf(b))}     Balance due: ${rs(dueOf(b))}` + (creditOf(b) > 0 ? `     Credit: ${rs(creditOf(b))}` : ''), 40, e + 22); doc.text('Amount in words: ' + inWords(b.total) + ' Rupees Only', 40, e + 38);
   doc.setFontSize(8); doc.setTextColor(100); doc.text(`Payment due within ${p.tol} days of bill date. Thank you for your business!`, 40, e + 58);
   return doc;
 }
@@ -523,7 +539,7 @@ async function apiSend(doc, filename, text, party, kind) {
     return '';
   } catch (e) { return e.message || String(e); }
 }
-const invoiceText = b => { const p = P(b.partyId), tail = `Total: ${inr(b.total)}, Paid: ${inr(paidOf(b))}, ${p.type === 'vendor' ? 'Balance payable' : 'Balance'}: ${inr(dueOf(b))}.`;
+const invoiceText = b => { const p = P(b.partyId), tail = `Total: ${inr(b.total)}, ${retOf(b) > 0 ? `Returns: ${inr(retOf(b))}, ` : ''}Paid: ${inr(paidOf(b))}, ${p.type === 'vendor' ? 'Balance payable' : 'Balance'}: ${inr(dueOf(b))}.`;
   return p.type === 'vendor' ? `Dear ${p.name}, ${SHOP.name} has recorded purchase bill ${b.id} dated ${fmtD(b.date)}. ${tail}` : `Dear ${p.name}, thank you for your order with ${SHOP.name}. Your invoice ${b.id} dated ${fmtD(b.date)} is attached. ${tail}`; };
 /* amount to ask for: overdue bills, never more than the balance left after returns */
 const dueNow = l => Math.max(0, Math.min(l.overdue, l.balance));
@@ -567,8 +583,8 @@ function invoiceHtml(b) {
   <p><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)} · ${esc(p.phone)}</p>
   <table><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr>
   ${b.items.map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
-  <tr><td colspan=4 class="r"><b>Total</b></td><td class="r"><b>${inr(b.total)}</b></td></tr><tr><td colspan=4 class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
-  <tr><td colspan=4 class="r"><b>Balance due</b></td><td class="r"><b>${inr(dueOf(b))}</b></td></tr></table>
+  <tr><td colspan=4 class="r"><b>Total</b></td><td class="r"><b>${inr(b.total)}</b></td></tr>${retOf(b) > 0 ? `<tr><td colspan=4 class="r">Less: returns</td><td class="r">${inr(retOf(b))}</td></tr>` : ''}<tr><td colspan=4 class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
+  ${creditOf(b) > 0 ? `<tr><td colspan=4 class="r">Credit to adjust</td><td class="r">${inr(creditOf(b))}</td></tr>` : ''}<tr><td colspan=4 class="r"><b>Balance due</b></td><td class="r"><b>${inr(dueOf(b))}</b></td></tr></table>
   <p style="font-size:12px;color:#555">Payment due within ${p.tol} days of bill date. Thank you for your business!</p></div>`;
 }
 function invoiceModal(id) {
@@ -850,7 +866,7 @@ const ACT = {
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
   shareSt: v => sendStatement(v),
   manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); },
-  go: v => go(v), billf: v => { billFilter = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
+  go: v => go(v), billf: v => { billFilter = v; render(); }, billStatus: v => { billStatus = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
   delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
   editBill: editBillModal, delBill: deleteBill, retStatus: v => { retStatus = v; $('#retRegister').innerHTML = retRegister(retSel); }, sendRoute,
   pdfRoute: () => routePdf(chosenDriver()).save('Driver-route-' + today() + '.pdf'),
@@ -899,7 +915,7 @@ document.addEventListener('submit', e => {
     const items = readItems('#items');
     if (!items.length) return toast('Add at least one item');
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
-    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billFilter = kind; go('bills'); invoiceModal(bid);
+    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billFilter = kind; billStatus = 'all'; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
     const lines = returnLines(d.party), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
