@@ -53,7 +53,7 @@ function botReply(raw) {
   }
 
   if (/\ball\b.*\b(remind\w*|dues?|overdue)\b|\bremind\w* all\b/.test(t)) {
-    go('dues'); return botSay('Opened Due Reminders. Check the list, then tap "Send to all".');
+    dueTab = 'customer'; go('dues'); return botSay('Opened Due Reminders. Check the list, then tap "Send to all".');
   }
 
   const intent = /\b(send|remind|reminder|whatsapp)\b/.test(t) ? 'send' : /\b(statement|history|transactions?|ledger)\b/.test(t) ? 'statement' : /\b(new order|new bill|book)\b/.test(t) ? 'order' : 'balance';

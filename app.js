@@ -110,9 +110,10 @@ function ledger(pid) {
 const retDelayed = r => r.status === 'Pending Pickup' && today() > addDays(r.date, 2);
 
 /* ---------- UI plumbing ---------- */
-const NAV = [['dash', '📊 Customer Dashboard'], ['sdash', '🏭 Supplier Dashboard'], ['customers', '👥 Customers'], ['vendors', '🚛 Suppliers'],
-  ['bill', '🧾 Customer Bill'], ['sbill', '🧾 Supplier Bill'], ['bills', '📚 All Bills'], ['returns', '↩️ Returns'],
-  ['dues', '🔔 Due Reminders'], ['route', '🚚 Driver Route'], ['staff', '🧑‍🔧 Employees'], ['reports', '📈 Reports'], ['admin', '👤 Admin Profile']];
+/* the icon of each entry has the same name (see ICONS in theme.js) */
+const NAV = [['dash', 'Customer Dashboard'], ['sdash', 'Supplier Dashboard'], ['customers', 'Customers'], ['vendors', 'Suppliers'],
+  ['bill', 'Customer Bill'], ['sbill', 'Supplier Bill'], ['bills', 'All Bills'], ['returns', 'Returns'],
+  ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports'], ['admin', 'Admin Profile']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
 const go = p => { page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
@@ -121,10 +122,36 @@ const closeModal = () => $('#modal').classList.add('hidden');
 const tag = (t, c) => `<span class="tag t-${c}">${esc(t)}</span>`;
 const waLink = (phone, text) => `https://wa.me/91${String(phone).replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(text)}`;
 
+/* date, bell and profile in the top bar */
+function renderTop() {
+  const late = dueBills('customer').filter(isOver).length, bc = $('#bellcount'), a = sender(), name = a ? a.name : SHOP.name;
+  $('#today').textContent = fmtD(today());
+  bc.textContent = late > 99 ? '99+' : late; bc.classList.toggle('hidden', !late);
+  $('#bell').title = late ? `${late} bill(s) are past their tolerance days` : 'No bill is past its tolerance days';
+  $('#profname').textContent = name; $('#proflevel').textContent = a ? a.level : 'Admin';
+  $('#profav').textContent = a ? name.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || 'PS' : 'PS';
+}
+/* search box: customers, suppliers and bills */
+function searchHits(text) {
+  const q = text.trim().toLowerCase(), digits = q.replace(/\D/g, ''); if (!q) return null;
+  const parties = db.parties.filter(p => (p.name + ' ' + p.id + ' ' + p.city).toLowerCase().includes(q) || (digits.length >= 3 && String(p.phone || '').replace(/\D/g, '').includes(digits))).slice(0, 6);
+  const bills = db.bills.filter(b => b.id.toLowerCase().includes(q) || (P(b.partyId)?.name || '').toLowerCase().includes(q)).slice(-6).reverse();
+  return { parties, bills };
+}
+function showSearch() {
+  const box = $('#gsres'), r = db ? searchHits($('#gsin').value) : null;
+  if (!r) return box.classList.add('hidden');
+  box.innerHTML = (r.parties.length ? '<h4>Customers and suppliers</h4>' + r.parties.map(p => `<div class="gsr" data-act="gsParty" data-v="${esc(p.id)}"><span><b>${esc(p.name)}</b><br><small>${esc(p.id)} · ${esc(p.city)}</small></span><span>${tag(p.type === 'vendor' ? 'Supplier' : 'Customer', p.type === 'vendor' ? 'gold' : 'green')}</span></div>`).join('') : '')
+    + (r.bills.length ? '<h4>Bills</h4>' + r.bills.map(b => `<div class="gsr" data-act="gsBill" data-v="${esc(b.id)}"><span><b>${esc(b.id)}</b> · ${esc(P(b.partyId)?.name)}<br><small>${fmtD(b.date)} · due ${inr(dueOf(b))}</small></span><b>${inr(b.total)}</b></div>`).join('') : '')
+    || '<div class="gsnone">Nothing found</div>';
+  box.classList.remove('hidden');
+}
+const clearSearch = () => { $('#gsin').value = ''; $('#gsres').classList.add('hidden'); };
+
 function render() {
-  $('#nav').innerHTML = NAV.map(([k, l]) => `<a class="${k === page ? 'on' : ''}" data-act="go" data-v="${k}">${l}</a>`).join('');
-  $('#title').textContent = (NAV.find(n => n[0] === page) || [])[1]?.replace(/^\S+\s/, '') || '';
-  $('#topact').innerHTML = `<span class="mut">${fmtD(today())}</span>`;
+  $('#nav').innerHTML = NAV.map(([k, l]) => `<a class="${k === page ? 'on' : ''}" data-act="go" data-v="${k}">${ic(k)}<span>${l}</span></a>`).join('');
+  $('#title').textContent = (NAV.find(n => n[0] === page) || [])[1] || '';
+  renderTop();
   $('#view').innerHTML = ({ dash: vDash, customers: () => vParties('customer'), vendors: () => vParties('vendor'), sdash: vSDash, bill: () => vBill('customer'), sbill: () => vBill('vendor'), bills: vBills,
     returns: vReturns, route: vRoute, dues: vDues, staff: vStaff, reports: vReports, admin: vAdmin })[page]();
   renderOwner();
@@ -172,7 +199,7 @@ function rangeLedger(pid, r) {
 }
 
 /* ---------- dashboard charts ---------- */
-const SERIES = { total: '#2a78d6', paid: '#1baf7a', ret: '#eb6834' }, STATUS = { paid: '#1baf7a', ret: '#eb6834', due: '#4a3aa7' };
+const SERIES = { total: '#2f5fb3', paid: '#1e9a68', ret: '#e0861a' }, STATUS = { paid: '#1e9a68', ret: '#e0861a', due: '#1c3560' };
 /* weeks for ranges up to 45 days, otherwise months */
 function buckets(r, L) {
   const weekly = (new Date(r.to) - new Date(r.from)) / 864e5 < 45, list = [], short = d => fmtD(d).slice(0, -5);
@@ -222,22 +249,22 @@ function vSDash() {
   const pend = bills.filter(b => b.delivery === 'Pending');
   const recent = bills.slice().sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).slice(0, 10);
   const hasRet = sum('ret') > 0, names = { total: 'Purchases', paid: 'Paid', ...(hasRet ? { ret: 'Returns' } : {}) };
-  return periodBar() + `
+  return heroBanner('Supplier <em>Purchases &amp; Payments</em>', 'Every purchase bill, payment and delivery received, in one place', 'New Supplier Bill', 'sbill', true) + periodBar() + `
   <div class="grid g4">
-    <div class="card kpi"><small>Total Purchases</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div>
-    <div class="card kpi green"><small>Paid to Suppliers</small><b>${inr(sum('paid'))}</b><small>payments made in period</small></div>
-    <div class="card kpi red"><small>Overdue Payable</small><b>${inr(sum('overdue'))}</b><small>${od.length} supplier(s) · period's bills</small></div>
-    <div class="card kpi"><small>Net Payable</small><b>${inr(sum('balance'))}</b><small>purchases − paid${hasRet ? ' − returns' : ''}</small></div>
-    <div class="card kpi"><small>Goods Awaiting Receipt</small><b>${pend.length}</b><small>from period's bills</small></div>
-    <div class="card kpi"><small>Active Suppliers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${vs.length} total</small></div>
+    <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Total Purchases</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div></div>
+    <div class="card kpi ico green"><span class="kic">${ic('coins')}</span><div><small>Paid to Suppliers</small><b>${inr(sum('paid'))}</b><small>payments made in period</small></div></div>
+    <div class="card kpi ico red"><span class="kic">${ic('clock')}</span><div><small>Overdue Payable</small><b>${inr(sum('overdue'))}</b><small>${od.length} supplier(s) · period's bills</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Payable</small><b>${inr(sum('balance'))}</b><small>purchases − paid${hasRet ? ' − returns' : ''}</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('truck')}</span><div><small>Goods Awaiting Receipt</small><b>${pend.length}</b><small>from period's bills</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('users')}</span><div><small>Active Suppliers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${vs.length} total</small></div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">${statusChart('Where this period\'s purchases stand', L, { total: 'Purchases', paid: 'Paid', ret: 'Returned', due: 'Still to pay' })}${topChart('Top 5 suppliers by purchases', L, SERIES.total, 'No purchases in this period.')}</div>
   ${trendChart(r, L, names)}
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3>Suppliers — select to see full picture</h3>
-      <input placeholder="🔍 Search name / code / city" value="${esc(filt)}" data-input="filt">
+      <input placeholder="Search name / code / city" value="${esc(filt)}" data-input="filt">
       <div class="plist" style="margin-top:8px">${partyList(vs, 'vendor', r)}</div></div>
-    <div class="card" id="detail">${sel.vendor ? partyDetail(sel.vendor, r) : '<p class="mut">👈 Pick a supplier to see purchases, paid, overdue payable and bill history.</p>'}</div>
+    <div class="card" id="detail">${sel.vendor ? partyDetail(sel.vendor, r) : '<p class="mut">Pick a supplier to see purchases, paid, overdue payable and bill history.</p>'}</div>
   </div>
   <div class="card scroll" style="margin-top:14px"><h3>Recent supplier bills in this period</h3><table><tr><th>Bill</th><th>Date</th><th>Supplier</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th></th></tr>
   ${recent.map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td>${esc(P(b.partyId)?.name)}</td><td class="r">${inr(b.total)}</td><td class="r">${inr(paidOf(b))}</td><td class="r">${inr(dueOf(b))}</td>
@@ -251,24 +278,24 @@ function vDash() {
   const od = L.filter(x => x.l.overdue > 0), bills = L.flatMap(x => x.l.bills);
   const rets = L.flatMap(x => x.l.rets), pendRet = rets.filter(x => x.status === 'Pending Pickup');
   const pendDel = bills.filter(b => b.delivery === 'Pending');
-  return periodBar() + `
+  return heroBanner('Premium Interior<br>Materials for <em>Modern Spaces</em>', 'Plywood · Veneer Sheets · Laminates · Hardware · Fittings', 'New Customer Bill', 'bill') + materialsStrip() + periodBar() + `
   <div class="grid g4">
-    <div class="card kpi"><small>Total Sales</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div>
-    <div class="card kpi green"><small>Collected</small><b>${inr(sum('paid'))}</b><small>payments received in period</small></div>
-    <div class="card kpi"><small>Returns Value</small><b>${inr(sum('ret'))}</b><small>${rets.length} return(s)</small></div>
-    <div class="card kpi"><small>Net Balance (after returns)</small><b>${inr(sum('balance'))}</b><small>sales − collected − returns</small></div>
-    <div class="card kpi red"><small>Overdue Amount</small><b>${inr(sum('overdue'))}</b><small>${od.length} customer(s) · period's bills</small></div>
-    <div class="card kpi"><small>Returns Pending Pickup</small><b>${pendRet.length}</b><small>${pendRet.filter(retDelayed).length} delayed</small></div>
-    <div class="card kpi"><small>Deliveries Pending</small><b>${pendDel.length}</b><small>from period's bills</small></div>
-    <div class="card kpi"><small>Active Customers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${cs.length} total</small></div>
+    <div class="card kpi ico"><span class="kic">${ic('cart')}</span><div><small>Total Sales</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div></div>
+    <div class="card kpi ico green"><span class="kic">${ic('coins')}</span><div><small>Collected</small><b>${inr(sum('paid'))}</b><small>payments received in period</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('returns')}</span><div><small>Returns Value</small><b>${inr(sum('ret'))}</b><small>${rets.length} return(s)</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Balance (after returns)</small><b>${inr(sum('balance'))}</b><small>sales − collected − returns</small></div></div>
+    <div class="card kpi ico red"><span class="kic">${ic('clock')}</span><div><small>Overdue Amount</small><b>${inr(sum('overdue'))}</b><small>${od.length} customer(s) · period's bills</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Returns Pending Pickup</small><b>${pendRet.length}</b><small>${pendRet.filter(retDelayed).length} delayed</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('truck')}</span><div><small>Deliveries Pending</small><b>${pendDel.length}</b><small>from period's bills</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('users')}</span><div><small>Active Customers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${cs.length} total</small></div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">${statusChart('Where this period\'s sales money stands', L, { total: 'Sales', paid: 'Received', ret: 'Returned', due: 'Still to collect' })}${topChart('Top 5 customers by sales', L, SERIES.total, 'No sales in this period.')}</div>
   ${trendChart(r, L, { total: 'Sales', paid: 'Collected', ret: 'Returns' })}
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3>Customers — select to see full picture</h3>
-      <input placeholder="🔍 Search name / code / town" value="${esc(filt)}" data-input="filt">
+      <input placeholder="Search name / code / town" value="${esc(filt)}" data-input="filt">
       <div class="plist" style="margin-top:8px">${partyList(cs, 'customer', r)}</div></div>
-    <div class="card" id="detail">${sel.customer ? partyDetail(sel.customer, r) : '<p class="mut">👈 Pick a customer to see paid, overdue, total business, returns and history.</p>'}</div>
+    <div class="card" id="detail">${sel.customer ? partyDetail(sel.customer, r) : '<p class="mut">Pick a customer to see paid, overdue, total business, returns and history.</p>'}</div>
   </div>`;
 }
 /* r (date range) is passed by the dashboards only; Customers / Suppliers pages show all dates */
@@ -284,7 +311,7 @@ function partyList(arr, type, r) {
 function partyDetail(id, r) {
   const p = P(id), l = r ? rangeLedger(id, r) : ledger(id), isC = p.type === 'customer';
   return `<div class="row" style="align-items:center"><div><h3 style="margin:0">${esc(p.name)} ${l.isOver ? tag('OVERDUE', 'red') : ''}</h3>
-    <span class="mut">${p.id} · ${esc(p.address)} ${esc(p.city)}, ${esc(p.state)}<br>📞 ${esc(p.phone || '—')} ${p.email ? '· ✉ ' + esc(p.email) : ''} · Tolerance ${p.tol} days</span></div>
+    <span class="mut">${p.id} · ${esc(p.address)} ${esc(p.city)}, ${esc(p.state)}<br>Phone: ${esc(p.phone || '—')} ${p.email ? '· Email: ' + esc(p.email) : ''} · Tolerance ${p.tol} days</span></div>
     <div class="r"><button class="sm" data-act="statement" data-v="${id}">Statement / Link</button> <button class="sm ghost" data-act="editParty" data-v="${id}">Edit</button></div></div>
   <div class="grid g4" style="margin:12px 0">
     <div class="card kpi"><small>${isC ? 'Total Business' : 'Total Purchases'}</small><b>${inr(l.total)}</b></div>
@@ -305,7 +332,7 @@ function vParties(type) {
   const arr = db.parties.filter(p => p.type === type), isC = type === 'customer';
   return `<div class="grid g2"><div class="card"><h3>${isC ? 'Customers' : 'Suppliers'} (${arr.length})</h3>
     <button data-act="newParty" data-v="${type}">＋ New ${isC ? 'Customer' : 'Supplier'}</button>
-    <input style="margin-top:10px" placeholder="🔍 Search" value="${esc(filt)}" data-input="filt"><div class="plist" style="margin-top:8px">${partyList(arr, type)}</div></div>
+    <input style="margin-top:10px" placeholder="Search" value="${esc(filt)}" data-input="filt"><div class="plist" style="margin-top:8px">${partyList(arr, type)}</div></div>
     <div class="card" id="detail">${sel[type] ? partyDetail(sel[type]) : '<p class="mut">Select from the list to see the dashboard.</p>'}</div></div>`;
 }
 function partyForm(type, p = {}) {
@@ -424,7 +451,7 @@ function vBills() {
   const ps = db.parties.filter(p => p.type === billTab).sort((a, b) => a.name.localeCompare(b.name));
   const total = k => db.bills.filter(b => P(b.partyId)?.type === k).length;
   const cols = sup ? 8 : 9; // returns are only taken from customers
-  return `<div class="billtabs">${[['customer', '👥 Customer Bills'], ['vendor', '🚛 Supplier Bills']].map(([k, l]) => `<button type="button" class="${k === billTab ? '' : 'ghost'}" aria-pressed="${k === billTab}" data-act="billTab" data-v="${k}">${l} (${total(k)})</button>`).join('')}</div>
+  return `<div class="billtabs">${[['customer', 'Customer Bills'], ['vendor', 'Supplier Bills']].map(([k, l]) => `<button type="button" class="${k === billTab ? '' : 'ghost'}" aria-pressed="${k === billTab}" data-act="billTab" data-v="${k}">${ic(k === 'customer' ? 'customers' : 'vendors')}${l} (${total(k)})</button>`).join('')}</div>
   <div class="card scroll"><div class="billbar"><label for="billparty">${sup ? 'Supplier' : 'Customer'}</label>
   <select id="billparty" data-input="billParty"><option value="">All ${who}s</option>${ps.map(c => `<option value="${c.id}" ${c.id === view.party ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select>
   <label for="billstatus">Status</label>
@@ -491,16 +518,16 @@ function reportDoc(r) {
 /* PDF files (jsPDF) */
 function pdfBase(title, lines) {
   const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(138, 106, 12); doc.text(SHOP.name, 40, 46);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(19, 35, 63); doc.text(SHOP.name, 40, 46);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(90); doc.text('Plywood & Interior Materials' + (SHOP.owner ? '  |  Ph: ' + SHOP.owner : ''), 40, 60);
-  doc.setDrawColor(201, 162, 39); doc.setLineWidth(2); doc.line(40, 68, 555, 68);
+  doc.setDrawColor(242, 163, 58); doc.setLineWidth(2.5); doc.line(40, 68, 555, 68);
   doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(title, 40, 92);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10); let y = 108; lines.forEach(t => { doc.text(t, 40, y); y += 14; });
   return { doc, y };
 }
 function pdfTable(doc, y, head, rows, foot, rightCols) {
-  doc.autoTable({ startY: y + 4, head: [head], body: rows, foot: foot ? [foot] : undefined, theme: 'grid', styles: { fontSize: 9, cellPadding: 4, lineColor: [200, 180, 120] },
-    headStyles: { fillColor: [201, 162, 39], textColor: [40, 30, 0] }, footStyles: { fillColor: [250, 240, 200], textColor: 0, fontStyle: 'bold' },
+  doc.autoTable({ startY: y + 4, head: [head], body: rows, foot: foot ? [foot] : undefined, theme: 'grid', styles: { fontSize: 9, cellPadding: 4, lineColor: [214, 205, 185] },
+    headStyles: { fillColor: [19, 35, 63], textColor: [255, 255, 255] }, footStyles: { fillColor: [253, 238, 208], textColor: 0, fontStyle: 'bold' },
     columnStyles: Object.fromEntries(rightCols.map(i => [i, { halign: 'right' }])), margin: { left: 40, right: 40 } });
   return doc.lastAutoTable.finalY;
 }
@@ -558,6 +585,7 @@ function statementText(id) {
   const p = P(id), l = ledger(id);
   if (p.type === 'vendor') return `Dear ${p.name}, this is ${SHOP.name}. Our records show ${inr(l.balance)} payable to you. We will arrange payment as per terms. Please find the account statement attached.`;
   if (dueNow(l) > 0) return `Dear ${p.name}, greetings from ${SHOP.name}. This is a gentle reminder that ${inr(dueNow(l))} is overdue (total balance due ${inr(l.balance)}). Kindly arrange payment at your earliest convenience. Your complete transaction history is attached.\nThank you for your valued association.`;
+  if (l.balance <= 0) return `Dear ${p.name}, thank you for your business with ${SHOP.name}. ${l.balance < 0 ? 'Your account has a credit of ' + inr(-l.balance) + '.' : 'No amount is due.'} Your complete transaction history is attached.`;
   return `Dear ${p.name}, thank you for your business with ${SHOP.name}. Your current balance due is ${inr(l.balance)}. Your complete transaction history is attached.`;
 }
 /* one click sends: no confirm box, nothing opens by itself. A second click while sending is ignored. */
@@ -590,7 +618,7 @@ async function sendWhatsApp(doc, filename, text, party, kind) {
 }
 function invoiceHtml(b) {
   const p = P(b.partyId);
-  return `<div class="inv"><div class="hd"><div><h2>${SHOP.name}</h2>Plywood &amp; Interior Materials${SHOP.owner ? ' · 📞 ' + SHOP.owner : ''}</div><div style="text-align:right"><b>${p.type === 'vendor' ? 'PURCHASE BILL' : 'INVOICE'}</b><br>${b.id}<br>${fmtD(b.date)}</div></div>
+  return `<div class="inv"><div class="hd"><div><h2>${SHOP.name}</h2>Plywood &amp; Interior Materials${SHOP.owner ? ' · Ph: ' + SHOP.owner : ''}</div><div style="text-align:right"><b>${p.type === 'vendor' ? 'PURCHASE BILL' : 'INVOICE'}</b><br>${b.id}<br>${fmtD(b.date)}</div></div>
   <p><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)} · ${esc(p.phone)}</p>
   <table><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr>
   ${b.items.map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
@@ -601,7 +629,7 @@ function invoiceHtml(b) {
 function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
   const msg = invoiceText(b);
-  modal(invoiceHtml(b) + `<p style="margin-top:12px"><button data-act="printInv" data-v="${id}">🖨 Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">⬇ Download PDF</button>
+  modal(invoiceHtml(b) + `<p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
    <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
@@ -615,7 +643,7 @@ function statementModal(id) {
   const msg = statementText(id);
   const m = v => v === '' ? '' : inr(v);
   modal(`<h2 class="gold" style="margin-top:0">${SHOP.name}</h2><h3>Account Statement - ${esc(p.name)} (${p.id})</h3>
-  <p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">🖨 Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">⬇ Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
+  <p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">${ic('download')}Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
   <div class="grid g4"><div class="card kpi"><small>${p.type === 'vendor' ? 'Purchases (+)' : 'Sales (+)'}</small><b>${inr(l.total)}</b></div><div class="card kpi green"><small>Paid (-)</small><b>${inr(l.paid)}</b></div>
   <div class="card kpi"><small>Returns (-)</small><b>${inr(l.ret)}</b></div><div class="card kpi ${l.balance > 0 ? 'red' : 'green'}"><small>Balance</small><b>${inr(l.balance)}</b></div></div>
   <div class="scroll"><table style="margin-top:12px"><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${h}</th>`).join('')}</tr>
@@ -698,37 +726,48 @@ function vRoute() {
   const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver();
   const text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
   return `<div class="card"><h3>Today's route — grouped by town so the driver covers each area in one trip</h3>
-  ${cities.map(c => `<div class="card" style="margin-bottom:10px"><b class="gd">📍 ${esc(c)}</b> <span class="mut">(${stops[c].length} stop${stops[c].length > 1 ? 's' : ''})</span>
-   ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}</div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups 🎉</p>'}
+  ${cities.map(c => `<div class="card" style="margin-bottom:10px"><b class="gd">${ic('route')}${esc(c)}</b> <span class="mut">(${stops[c].length} stop${stops[c].length > 1 ? 's' : ''})</span>
+   ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}</div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups</p>'}
   <h3>Send to driver</h3>
   ${list.length ? `<div class="f" style="max-width:420px"><label>Driver</label><select data-input="driver"><option value="">— select driver —</option>${list.map(e => `<option value="${e.id}" ${d && d.id === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.phone || 'no number')}</option>`).join('')}</select></div>`
     : '<p class="red">No drivers yet. Add an employee with the role Driver and a mobile number.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees</button></p>'}
   <div class="msg">${esc(text)}</div>
-  ${cities.length ? `<p><button class="wa" data-act="sendRoute">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="pdfRoute">⬇ Download PDF</button></p><div id="routestatus" data-file="${d ? routeFile(d) : ''}"></div>
+  ${cities.length ? `<p><button class="wa" data-act="sendRoute">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="pdfRoute">${ic('download')}Download PDF</button></p><div id="routestatus" data-file="${d ? routeFile(d) : ''}"></div>
   <p class="hint">The driver receives the route list as a PDF from ${fromText()}. Nothing is sent until you click.</p>` : ''}</div>`;
 }
 
 /* ---------- Due reminders ---------- */
-let dueMode = 'overdue', bulkBusy = false;
+/* Customers / Suppliers; for customers: past the tolerance days in customer master, or every bill with money due */
+let dueTab = 'customer', dueMode = 'tolerance', bulkBusy = false;
 const sentToday = {};
-function dueList() {
-  return db.parties.filter(p => p.type === 'customer').map(p => { const l = ledger(p.id); return { p, l, od: dueNow(l), late: Math.max(0, ...l.bills.filter(isOver).map(overDays)) }; })
-    .filter(x => dueMode === 'overdue' ? x.od > 0 : x.l.balance > 0.005).sort((a, b) => b.od - a.od || b.l.balance - a.l.balance);
-}
+const dueDate = b => addDays(b.date, P(b.partyId).tol);
+/* one row for every bill that still has money due (part payments and returns already taken off), oldest due date first */
+const dueBills = type => db.bills.filter(b => P(b.partyId)?.type === type && dueOf(b) > 0).sort((a, b) => dueDate(a).localeCompare(dueDate(b)) || a.id.localeCompare(b.id));
+const dueRows = () => dueTab === 'customer' && dueMode === 'tolerance' ? dueBills('customer').filter(isOver) : dueBills(dueTab);
+/* who "Send to all" writes to: each customer on the list once, and only if money is still owed after all credits */
+const dueList = () => [...new Set(dueRows().map(b => b.partyId))].map(id => ({ p: P(id), l: ledger(id) })).filter(x => (dueMode === 'tolerance' ? dueNow(x.l) : x.l.balance) > 0);
 const sendStatement = id => sendWhatsApp(statementPdf(id), 'Statement-' + id + '.pdf', statementText(id), P(id), 'statement');
 function vDues() {
-  const L = dueList();
-  return `<div class="card"><div class="rtabs"><button class="sm ${dueMode === 'overdue' ? '' : 'ghost'}" data-act="dueMode" data-v="overdue">Overdue only</button><button class="sm ${dueMode === 'all' ? '' : 'ghost'}" data-act="dueMode" data-v="all">All with balance due</button></div>
-  <p>${L.length} customer(s) · Balance due <b>${inr(L.reduce((t, x) => t + x.l.balance, 0))}</b> · Overdue <b class="red">${inr(L.reduce((t, x) => t + x.od, 0))}</b></p>
-  <p class="hint">Each customer receives a PDF with their complete transaction history and due amount.</p>
-  ${L.length ? `<button class="wa" data-act="remindAll">Send to all ${L.length} on WhatsApp</button>` : ''}<div id="bulkstatus"></div></div>
-  <div class="card scroll" style="margin-top:14px"><table><tr><th>Customer</th><th>Mobile</th><th class="r">Balance due</th><th class="r">Overdue</th><th class="r">Days late</th><th></th></tr>
-  ${L.map(x => `<tr class="${x.od > 0 ? 'overdue' : ''}"><td><b>${esc(x.p.name)}</b><br><small class="mut">${x.p.id} · ${esc(x.p.city)}</small></td><td>${phone10(x.p) || tag('No number', 'gold')}</td><td class="r">${inr(x.l.balance)}</td><td class="r">${inr(x.od)}</td><td class="r">${x.od > 0 ? x.late : '-'}</td>
-  <td><button class="sm" data-act="shareSt" data-v="${x.p.id}">Send PDF</button> <button class="sm ghost" data-act="statement" data-v="${x.p.id}">View</button>${sentToday[x.p.id] === today() ? ' ' + tag('Sent today', 'green') : ''}</td></tr>`).join('') || '<tr><td colspan=6 class="mut">No dues 🎉</td></tr>'}</table></div>`;
+  const sup = dueTab === 'vendor', rows = dueRows(), cust = dueBills('customer'), sum = L => L.reduce((t, b) => t + dueOf(b), 0);
+  const L = sup ? [] : dueList(), parties = new Set(rows.map(b => b.partyId)).size, cols = sup ? 10 : 11;
+  const btn = (act, k, on, label, big) => `<button type="button" class="${big ? '' : 'sm '}${on ? '' : 'ghost'}" aria-pressed="${on}" data-act="${act}" data-v="${k}">${label}</button>`;
+  return `<div class="billtabs">${[['customer', 'Customers'], ['vendor', 'Suppliers']].map(([k, l]) => btn('dueTab', k, k === dueTab, `${ic(k === 'customer' ? 'customers' : 'vendors')}${l} (${dueBills(k).length})`, true)).join('')}</div>
+  <div class="card">${sup ? '<h3>Supplier bills still to be paid</h3>' : `<div class="rtabs">${btn('dueMode', 'tolerance', dueMode === 'tolerance', `Tolerance Reminder (${cust.filter(isOver).length})`)}${btn('dueMode', 'all', dueMode === 'all', `All Dues (${cust.length})`)}</div>`}
+  <p>${rows.length} bill(s) · ${parties} ${sup ? 'supplier' : 'customer'}(s) · ${sup ? 'To pay' : 'Due on these bills'} <b class="red">${inr(sum(rows))}</b></p>
+  <p class="hint">${sup ? 'Every supplier bill with money still to pay, including part-paid bills. "Due by" uses the tolerance days saved for the supplier.'
+    : dueMode === 'tolerance' ? 'Only bills that have crossed the tolerance days saved in the customer master.' : 'Every customer bill with money due, including part-paid bills and bills still inside the tolerance days.'}${sup ? '' : ' Reminders send one PDF per customer with the complete transaction history.'}</p>
+  ${L.length ? `<button class="wa" data-act="remindAll">Send to all ${L.length} customer(s) on WhatsApp</button>` : ''}<div id="bulkstatus"></div></div>
+  <div class="card scroll" style="margin-top:14px"><table class="bills"><tr><th>Bill</th><th>Bill date</th><th>${sup ? 'Supplier' : 'Customer'}</th><th class="r">Total</th>${sup ? '' : '<th class="r">Returns</th>'}<th class="r">Paid</th><th class="r">Due</th><th>Due by</th><th class="r">Days late</th><th>Status</th><th></th></tr>
+  ${rows.map(b => { const p = P(b.partyId), net = ledger(p.id).balance, [label, colour] = BILL_STATUS[dueTab][statusOf(b)]; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td class="nw">${b.id}</td><td class="nw">${fmtD(b.date)}</td>
+  <td><b>${esc(p.name)}</b><br><small class="mut">${p.id}${sup ? '' : ' · ' + (phone10(p) || 'No number')}</small>${!sup && net < dueOf(b) ? `<br><small class="mut">Net balance after credits: ${inr(net)}</small>` : ''}</td>
+  <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}${paidOf(b) > 0 ? '<br><small class="mut">Part paid</small>' : ''}</td><td class="r"><b>${inr(dueOf(b))}</b></td>
+  <td class="nw">${fmtD(dueDate(b))}<br><small class="mut">${p.tol} day tolerance</small></td><td class="r">${isOver(b) ? overDays(b) : '-'}</td><td>${tag(label, colour)}</td>
+  <td class="acts"><button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ${sup ? `<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button>` : `<button class="sm ghost" data-act="shareSt" data-v="${p.id}">Send PDF</button> <button class="sm ghost" data-act="statement" data-v="${p.id}">Statement</button>`}${!sup && sentToday[p.id] === today() ? ' ' + tag('Sent today', 'green') : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${!sup && dueMode === 'tolerance' ? 'No bill has crossed its tolerance days. See All Dues for every unpaid bill.' : 'No dues'}</td></tr>`}</table></div>`;
 }
 async function remindAll() {
   if (bulkBusy) return toast('Reminders are already being sent');
   if (!sender()) return toast(NO_SENDER);
+  if (dueTab !== 'customer') return toast('Open the Customers section to send reminders');
   const L = dueList().filter(x => phone10(x.p) && sentToday[x.p.id] !== today());
   if (!L.length) return toast('Nobody left to send to (no mobile number, or already sent today)');
   if (!confirm(`Send statement PDF with due amount to ${L.length} customer(s) on WhatsApp from ${SHOP.owner}?\n\n` + L.map(x => `${x.p.name} - ${phone10(x.p)}`).join('\n'))) return;
@@ -841,7 +880,7 @@ function vReports() {
    ${f('Search', `<input data-input="rpt" data-k="q" placeholder="name / code / town" value="${esc(rpt.q)}">`)}
    ${show('pv') ? `<label class="chk"><input type="checkbox" data-input="rpt" data-k="onlyDue" ${rpt.onlyDue ? 'checked' : ''}> Only with due amount</label>` : ''}
   </div>
-  <p style="margin:6px 0 0"><button data-act="rprint">🖨 Print</button> <button class="ghost" data-act="rpdf">⬇ PDF</button> <button class="ghost" data-act="rcsv">⬇ Excel / CSV</button> <span class="hint">${r.rows.length} record(s)</span></p></div>
+  <p style="margin:6px 0 0"><button data-act="rprint">${ic('print')}Print</button> <button class="ghost" data-act="rpdf">${ic('download')}PDF</button> <button class="ghost" data-act="rcsv">${ic('download')}Excel / CSV</button> <span class="hint">${r.rows.length} record(s)</span></p></div>
   <div class="card scroll" style="margin-top:14px"><h3>${r.title}</h3><p class="hint">${esc(r.sub)}</p>
   <table class="rt"><thead><tr>${r.head.map((h, i) => `<th class="${r.types[i] !== 't' ? 'r' : ''}">${h}</th>`).join('')}<th></th></tr></thead><tbody>
   ${r.rows.map((row, n) => `<tr class="${r.flags[n] ? 'overdue' : ''}">${row.map((v, i) => `<td class="${r.types[i] !== 't' ? 'r' : ''}">${cell(v, r.types[i])}</td>`).join('')}
@@ -864,7 +903,7 @@ function showSug(inp) {
   const starts = pool.filter(x => x[0].toLowerCase().startsWith(q)), has = pool.filter(x => !x[0].toLowerCase().startsWith(q) && x[0].toLowerCase().includes(q));
   const list = [...starts, ...has].slice(0, 40);
   box.innerHTML = list.map(x => `<div class="sug" data-act="pickPlace" data-v="${esc(x[0])}" data-s="${esc(x[1])}">${esc(x[0])} <small>${esc(x[1])}</small></div>`).join('') +
-    (known.has(q) ? '' : `<div class="sug new" data-act="pickPlace" data-v="${esc(inp.value.trim())}" data-s="">➕ Use "${esc(inp.value.trim())}" (not in list)</div>`);
+    (known.has(q) ? '' : `<div class="sug new" data-act="pickPlace" data-v="${esc(inp.value.trim())}" data-s="">+ Use "${esc(inp.value.trim())}" (not in list)</div>`);
 }
 
 /* ---------- events ---------- */
@@ -876,7 +915,9 @@ const ACT = {
   shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', invoiceText(b), p, 'invoice'); },
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
   shareSt: v => sendStatement(v),
-  manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); },
+  manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); }, dueTab: v => { dueTab = v; render(); },
+  gsParty: v => { const p = P(v); clearSearch(); filt = ''; sel[p.type] = v; go(p.type === 'vendor' ? 'vendors' : 'customers'); },
+  gsBill: v => { clearSearch(); invoiceModal(v); }, bell: () => { dueTab = 'customer'; dueMode = 'tolerance'; go('dues'); },
   go: v => go(v), billTab: v => { billTab = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
   delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
   editBill: editBillModal, delBill: deleteBill, retStatus: v => { retStatus = v; $('#retRegister').innerHTML = retRegister(retSel); }, sendRoute,
@@ -938,6 +979,11 @@ document.addEventListener('submit', e => {
     save(); render(); toast(`${picks.length} item(s) returned — balance reduced`);
   }
 });
+/* icons in the fixed parts of the page, and the search box */
+$('#botbtn').innerHTML = ic('chat'); $('#burger').innerHTML = ic('menu'); $('#gsicon').innerHTML = ic('search'); $('#bellicon').innerHTML = ic('bell'); $('#promoart').innerHTML = promoArt();
+$('#gsin').addEventListener('input', showSearch); $('#gsin').addEventListener('focus', showSearch);
+$('#gsin').addEventListener('keydown', e => { if (e.key === 'Escape') clearSearch(); if (e.key === 'Enter') { e.preventDefault(); $('#gsres .gsr')?.click(); } });
+document.addEventListener('click', e => { if (!e.target.closest('#gs')) $('#gsres').classList.add('hidden'); });
 /* animated brand letters */
 document.querySelectorAll('[data-bn]').forEach(el => { el.innerHTML = [...el.dataset.bn].map((ch, i) => `<span style="--i:${i}">${ch}</span>`).join(''); });
 
