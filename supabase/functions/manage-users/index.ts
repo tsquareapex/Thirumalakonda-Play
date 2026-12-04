@@ -26,9 +26,9 @@ Deno.serve(async (req) => {
     const { data: { user } } = await asUser.auth.getUser();
     if (!user?.email) return json({ ok: false, error: "Not signed in" }, 401);
 
-    // 2) is the caller an Admin? (profiles are rows in "employees" with role "admin|Level|sender|pnid|email|title|signature")
+    // 2) is the caller an Admin? (read as the signed-in user, so no extra database permission is needed; profiles are rows in "employees" with role "admin|Level|sender|pnid|email|title|signature")
     const svc = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const { data: rows, error: qe } = await svc.from("employees").select("role").like("role", "admin|Admin|%");
+    const { data: rows, error: qe } = await asUser.from("employees").select("role").like("role", "admin|Admin|%");
     if (qe) return json({ ok: false, error: "Could not check your profile: " + qe.message });
     const me = user.email.toLowerCase();
     if (!(rows ?? []).some((r: { role: string }) => String(r.role).split("|")[4]?.toLowerCase() === me)) {

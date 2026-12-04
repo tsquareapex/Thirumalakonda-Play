@@ -23,6 +23,11 @@ const isAdminRow = e => String(e.role).startsWith('admin|');
 const toAdmin = e => { const [, level, snd, pnid, email, title, sig] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '', email: email || '', title: title || '', sig: sig || '' }; };
 /* who is signed in: the profile whose login email matches; otherwise the WhatsApp sender profile */
 let authEmail = '';
+/* a plain user ID such as staff1 is stored as staff1@plysoftware.app (Supabase logins need an email-shaped name) */
+const LOGIN_DOMAIN = '@plysoftware.app';
+const loginId = v => { v = String(v || '').trim().toLowerCase(); return v && !v.includes('@') ? v + LOGIN_DOMAIN : v; };
+const showId = v => String(v || '').endsWith(LOGIN_DOMAIN) ? v.slice(0, -LOGIN_DOMAIN.length) : String(v || '');
+const okLogin = v => v.endsWith(LOGIN_DOMAIN) ? /^[a-z0-9._-]{3,30}@plysoftware\.app$/.test(v) : /^\S+@\S+\.\S+$/.test(v);
 const meStrict = () => { const e = authEmail.toLowerCase(); return (e && db && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || null; };
 const isAdmin = () => meStrict()?.level === 'Admin';
 const me = () => { const e = authEmail.toLowerCase(); return (e && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || sender() || db.admins[0] || null; };
@@ -99,7 +104,7 @@ const P = id => db.parties.find(p => p.id === id);
 /* discount: b.total is always the amount after discount, so dues and statements stay right */
 const grossOf = b => money(b.items.reduce((s, i) => s + i.qty * i.price, 0));
 const discOf = b => Math.min(b.disc || 0, grossOf(b));
-const isOwner = () => me()?.level === 'Owner';
+const isOwner = () => ['Owner', 'Admin'].includes(me()?.level);
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
 /* returns are credited against the bill the goods came from */
 const retOf = b => db.returns.filter(r => r.billId === b.id).reduce((s, r) => s + r.amount, 0);
@@ -862,12 +867,12 @@ function renderOwner() {
   if (bot) bot.textContent = 'WhatsApp number: ' + (SHOP.owner || 'Not set');
 }
 function saveAdmin(d, id) {
-  const email = (d.email || '').trim().toLowerCase(), title = (d.title || '').trim(), sigImg = d.sig || '', name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
+  const email = loginId(d.email), title = (d.title || '').trim(), sigImg = d.sig || '', name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
   if (!name) return toast('Enter the name');
   if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number');
   if (pnid && !/^\d{5,25}$/.test(pnid)) return toast('Phone number ID must contain digits only (it is not the mobile number or the token)');
   if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another profile already uses this number');
-  if (email && !/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid login email');
+  if (email && !okLogin(email)) return toast('Login ID: 3 to 30 letters, numbers, dot, dash or underscore (like staff1), or a full email');
   if (email && db.admins.some(a => (a.email || '').toLowerCase() === email && a.id != id)) return toast('Another profile already uses this login email');
   let a = db.admins.find(x => x.id == id);
   if (a && a.phone !== phone && pnid && pnid === a.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
@@ -883,7 +888,7 @@ function vAdmin() {
   <div class="f"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
   <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number" required></div>
   <div class="f"><label>Level</label><select name="level">${LEVELS.map(l => `<option ${(e.level || 'Owner') === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
-  <div class="row"><div class="f"><label>Login email (the email this person signs in with)</label><input type="email" name="email" value="${esc(e.email)}" placeholder="name@gmail.com"></div>
+  <div class="row"><div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(e.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
   <div class="f"><label>Designation (printed under the signature)</label><input name="title" value="${esc(e.title)}" placeholder="e.g. Sales Manager"></div></div>
   <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(e.sig)}">
   <div class="sigprev" id="sigprev">${e.sig ? `<img src="${e.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
@@ -893,8 +898,8 @@ function vAdmin() {
   <div class="card"><h3>Profiles (${db.admins.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (add a profile before sending)'}</p>
   <p class="hint">To replace the number, press Edit, or add a new profile and choose "Use for WhatsApp".</p>
   <div class="scroll"><table><tr><th>Name</th><th>Login / signature</th><th>Level</th><th></th></tr>
-  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(a.phone)}${a.title ? ' · ' + esc(a.title) : ''}</small></td><td>${a.email ? esc(a.email) : '<small class="mut">No login email</small>'}<br>${a.sig ? `<img class="sigth" src="${a.sig}" alt="Signature">` : '<small class="mut">No signature</small>'}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
-  <p class="hint">Levels: <b>Owner</b> can give discounts. <b>Admin</b> can also create logins (User Logins screen). <b>Staff</b> can do neither.</p><p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
+  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(a.phone)}${a.title ? ' · ' + esc(a.title) : ''}</small></td><td>${a.email ? esc(showId(a.email)) : '<small class="mut">No login ID</small>'}<br>${a.sig ? `<img class="sigth" src="${a.sig}" alt="Signature">` : '<small class="mut">No signature</small>'}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
+  <p class="hint">Levels: <b>Owner</b> can give discounts. <b>Admin</b> can give discounts and also create logins (User Logins screen). <b>Staff</b> can do neither.</p><p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
 }
 
 /* ---------- signature picture ---------- */
@@ -938,19 +943,19 @@ function vLogins() {
   if (loginUsers === null) { loadLogins(); return '<div class="card"><h3>User Logins</h3><p>Loading…</p></div>'; }
   const prof = em => db.admins.find(a => (a.email || '').toLowerCase() === String(em || '').toLowerCase());
   return `<div class="grid g2"><div class="card"><h3>Create a login for an employee</h3>
-  <form data-form="createLogin" autocomplete="off"><div class="f"><label>Login email (user ID)</label><input type="email" name="email" required placeholder="employee@gmail.com" autocomplete="off"></div>
+  <form data-form="createLogin" autocomplete="off"><div class="f"><label>User ID (like staff1, driver1) or an email</label><input name="email" required placeholder="e.g. staff1" autocomplete="off" autocapitalize="none"></div>
   <div class="f"><label>Password (at least 8 characters)</label><input type="text" name="password" required minlength="8" maxlength="72" autocomplete="new-password" placeholder="Choose a password"></div>
   <button>Create login</button></form>
-  <p class="hint">After creating the login, add the same email in Admin Profile (name, designation, signature, Level). Give the employee their email and password. Only an Admin sees this screen.</p></div>
+  <p class="hint">After creating the login, add the same user ID in Admin Profile (name, designation, signature, Level). Give the employee their user ID and password. Only an Admin sees this screen.</p></div>
   <div class="card"><h3>Logins (${loginUsers.length})</h3>${loginErr ? `<p class="red">${esc(loginErr)}</p>` : ''}
-  <div class="scroll"><table><tr><th>Login email</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(u.email)}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Admin Profile.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
+  <div class="scroll"><table><tr><th>User ID</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(showId(u.email))}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Admin Profile.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
 }
 async function createLogin(d) {
-  const email = d.email.trim().toLowerCase(), password = d.password;
-  if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid email'); if (password.length < 8) return toast('Password must be at least 8 characters');
+  const email = loginId(d.email), password = d.password;
+  if (!okLogin(email)) return toast('User ID: 3 to 30 letters, numbers, dot, dash or underscore (like staff1), or a full email'); if (password.length < 8) return toast('Password must be at least 8 characters');
   toast('Creating login…'); const r = await loginCall({ action: 'create', email, password });
   if (!r.ok) return toast(r.error);
-  loginUsers = null; render(); toast('Login created. Give ' + email + ' the password you chose.');
+  loginUsers = null; render(); toast('Login created. Give ' + showId(email) + ' the password you chose.');
 }
 
 /* ---------- Staff ---------- */
@@ -1037,7 +1042,7 @@ const ACT = {
   rtab: v => { rpt.tab = v; render(); }, rprint: () => printDoc(reportDoc(reportData())), rpdf: () => { const r = reportData(); reportPdf(r).save(r.title.replace(/\W+/g, '-') + '.pdf'); }, rcsv: () => downloadCsv(reportData()),
   discBill: v => discountModal(v),
   loginPass: async v => { const p = prompt('Type the new password (at least 8 characters):'); if (p === null) return; if (p.length < 8) return toast('Password must be at least 8 characters'); const r = await loginCall({ action: 'setPassword', id: v, password: p }); toast(r.ok ? 'Password changed' : r.error); },
-  loginDel: async v => { const u = (loginUsers || []).find(x => x.id === v); if (!u || !confirm(`Remove the login ${u.email}? This person will no longer be able to sign in.`)) return; const r = await loginCall({ action: 'remove', id: v }); if (!r.ok) return toast(r.error); loginUsers = null; render(); toast('Login removed'); },
+  loginDel: async v => { const u = (loginUsers || []).find(x => x.id === v); if (!u || !confirm(`Remove the login ${showId(u.email)}? This person will no longer be able to sign in.`)) return; const r = await loginCall({ action: 'remove', id: v }); if (!r.ok) return toast(r.error); loginUsers = null; render(); toast('Login removed'); },
   printInv: v => printDoc(invoiceDoc(db.bills.find(b => b.id === v))), pdfInv: v => invoicePdf(db.bills.find(b => b.id === v)).save(v + '.pdf'),
   shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', invoiceText(b), p, 'invoice'); },
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
@@ -1136,8 +1141,8 @@ async function start() {
 }
 $('#lform').onsubmit = async e => {
   e.preventDefault(); $('#lerr').textContent = '';
-  const { error } = await sb.auth.signInWithPassword({ email: $('#lemail').value.trim(), password: $('#lpass').value });
-  if (error) $('#lerr').textContent = error.message; else { authEmail = $('#lemail').value.trim(); start(); }
+  const { error } = await sb.auth.signInWithPassword({ email: loginId($('#lemail').value), password: $('#lpass').value });
+  if (error) $('#lerr').textContent = error.message; else { authEmail = loginId($('#lemail').value); start(); }
 };
 ACT.logout = async () => { await sb.auth.signOut(); location.reload(); };
 (async () => {
