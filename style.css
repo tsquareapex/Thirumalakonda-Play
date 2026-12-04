@@ -251,6 +251,8 @@ table.pd-t{width:100%;border-collapse:collapse;margin:6px 0 10px}
   tr{page-break-inside:avoid}thead{display:table-header-group}
 }
 
+#sigcv{width:100%;max-width:600px;aspect-ratio:3/1;background:#fff;border:2px dashed #cdbd98;border-radius:12px;touch-action:none;cursor:crosshair;display:block}
+.sigopt{display:flex;gap:12px;align-items:center;padding:8px 14px;border:1px solid var(--line);border-radius:12px;margin:8px 0;cursor:pointer;background:#fff}.sigopt input{width:auto}.sigopt span{font-size:38px;line-height:1.2;color:#101a54}
 /* role limits: no payment buttons or fields for roles without payment access; the driver never sees money */
 .nopay [data-act=pay]{display:none!important}
 .nopay .f:has([name=paid]),.nopay .f:has([name^=pay]){display:none}

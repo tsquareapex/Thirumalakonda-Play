@@ -922,7 +922,7 @@ function vPeople() {
   <p class="hint" id="roleinfo">${ROLE_INFO[lvl] || ROLE_INFO['']}</p>
   <div id="signsec" style="${lvl ? '' : 'display:none'}">
   <div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(a0 && a0.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
-  <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
+  <div class="f"><label>Signature: draw or type it on screen, or upload a photo of it on white paper</label><p style="margin:0 0 8px"><button type="button" class="sm" data-act="sigPad">✍ Draw or type signature</button></p><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
   <div class="sigprev" id="sigprev">${a0 && a0.sig ? `<img src="${a0.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
   <div class="f"><label>Background clean-up (move left if grey paper still shows, right if the signature looks faint)</label><input type="range" min="0.80" max="0.95" step="0.01" value="0.88" data-input="sigstr"></div>
   <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(a0 && a0.pnid)}"></div>
@@ -996,6 +996,43 @@ function sigRender(p, thr = 0.88) {
 }
 const sigFromFile = async (file, thr) => sigRender(await sigLoad(file), thr);
 const sigShow = (form, s) => { form.elements.sig.value = s; $('#sigprev').innerHTML = `<img src="${s}" alt="Signature">`; };
+/* ---------- electronic signature: draw it with mouse / finger / pen, or type your name in a handwriting style ---------- */
+const SIG_FONTS = ['Dancing Script', 'Great Vibes', 'Caveat', 'Allura'], SIG_INK = '#101a54';
+let sigInk = false, sigTabNow = 'draw';
+function sigPadModal() {
+  const f = $('[data-form=savePerson]'), nm = f ? f.elements.name.value.trim() : ''; sigInk = false; sigTabNow = 'draw';
+  modal(`<h3>Create your electronic signature</h3>
+  <div class="rtabs" style="margin-bottom:10px"><button type="button" class="sm" id="sigtab-draw" data-act="sigTab" data-v="draw">Draw</button> <button type="button" class="sm ghost" id="sigtab-type" data-act="sigTab" data-v="type">Type</button></div>
+  <div id="sigdraw"><p class="hint" style="margin-top:0">Sign inside the box with your mouse, finger or pen.</p><canvas id="sigcv" width="1200" height="400"></canvas><p><button type="button" class="sm ghost" data-act="sigPadClear">Clear</button></p></div>
+  <div id="sigtype" style="display:none"><div class="f"><label>Your name</label><input id="sigtxt" value="${esc(nm)}" data-input="sigtxt" autocomplete="off"></div>
+  ${SIG_FONTS.map((n, i) => `<label class="sigopt"><input type="radio" name="sigfont" value="${i}" ${i === 0 ? 'checked' : ''}><span class="sigtxt" style="font-family:'${n}',cursive">${esc(nm || 'Your name')}</span></label>`).join('')}</div>
+  <p><button type="button" data-act="sigUse">Use this signature</button> <button type="button" class="ghost" data-act="closeModal">Cancel</button></p>`);
+  SIG_FONTS.forEach(n => { try { document.fonts.load(`40px "${n}"`); } catch (_) {} });
+  const cv = $('#sigcv'), g = cv.getContext('2d'); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = SIG_INK; g.fillStyle = SIG_INK; g.lineWidth = 9;
+  const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  let down = false, last = null, prevMid = null;
+  cv.onpointerdown = e => { e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (_) {} down = true; sigInk = true; last = pos(e); prevMid = last; g.beginPath(); g.arc(last[0], last[1], 4.5, 0, 7); g.fill(); };
+  cv.onpointermove = e => { if (!down) return; const p = pos(e), mid = [(last[0] + p[0]) / 2, (last[1] + p[1]) / 2]; g.beginPath(); g.moveTo(prevMid[0], prevMid[1]); g.quadraticCurveTo(last[0], last[1], mid[0], mid[1]); g.stroke(); last = p; prevMid = mid; };
+  cv.onpointerup = cv.onpointercancel = () => { down = false; };
+}
+async function sigFromCanvas(cv) {
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  return sigRender(await sigLoad(new File([blob], 'sig.png', { type: 'image/png' })), 0.88);
+}
+async function sigUse() {
+  try {
+    let cv;
+    if (sigTabNow === 'draw') { if (!sigInk) return toast('Sign inside the box first'); cv = $('#sigcv'); }
+    else {
+      const txt = $('#sigtxt').value.trim(); if (!txt) return toast('Type your name first');
+      const fam = SIG_FONTS[+(document.querySelector('[name=sigfont]:checked') || { value: 0 }).value]; cv = document.createElement('canvas'); cv.width = 1200; cv.height = 400; const g = cv.getContext('2d');
+      try { await document.fonts.load(`160px "${fam}"`, txt); } catch (_) {}
+      let size = 190; g.font = `${size}px "${fam}", cursive`; while (g.measureText(txt).width > 1100 && size > 40) { size -= 6; g.font = `${size}px "${fam}", cursive`; }
+      g.fillStyle = SIG_INK; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, 600, 200);
+    }
+    const url = await sigFromCanvas(cv), f = $('[data-form=savePerson]'); if (f) sigShow(f, url); sigPrep = null; closeModal(); toast('Signature ready. Press Save changes');
+  } catch (e) { toast(e.message); }
+}
 document.addEventListener('change', async e => {
   if (e.target.dataset.input !== 'sigfile') return;
   const f = e.target.files[0]; if (!f) return;
@@ -1129,6 +1166,9 @@ const ACT = {
   invoice: invoiceModal, pay: payModal, statement: statementModal,
   deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
+  sigPad: sigPadModal, sigUse,
+  sigTab: v => { sigTabNow = v; $('#sigdraw').style.display = v === 'draw' ? '' : 'none'; $('#sigtype').style.display = v === 'type' ? '' : 'none'; $('#sigtab-draw').classList.toggle('ghost', v !== 'draw'); $('#sigtab-type').classList.toggle('ghost', v !== 'type'); },
+  sigPadClear: () => { const cv = $('#sigcv'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); sigInk = false; },
   sigClear: () => { const f = $('[data-form=savePerson]'); if (f) { f.elements.sig.value = ''; f.querySelector('[data-input=sigfile]').value = ''; $('#sigprev').innerHTML = '<span class="mut">No signature added</span>'; } },
   editPerson: v => { personEdit = +v; render(); }, cancelPerson: () => { personEdit = null; render(); },
   useSender: v => { const a = db.admins.find(x => x.id == v); if (!confirm(`Use ${a.phone} (${a.name}) as the WhatsApp and invoice number?`)) return; db.admins.forEach(x => x.sender = x === a); save(); render(); toast('WhatsApp number changed to ' + a.phone); },
@@ -1157,6 +1197,7 @@ document.addEventListener('input', e => {
   if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
   if (k === 'lvl') { $('#signsec').style.display = e.target.value ? '' : 'none'; $('#roleinfo').textContent = ROLE_INFO[e.target.value] || ROLE_INFO['']; }
   if (k === 'sigstr') { if (!sigPrep) return toast('Choose the signature picture again to adjust it'); try { sigShow(e.target.form, sigRender(sigPrep, +e.target.value)); } catch (er) { toast(er.message); } }
+  if (k === 'sigtxt') document.querySelectorAll('.sigtxt').forEach(sp => sp.textContent = e.target.value || 'Your name');
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
