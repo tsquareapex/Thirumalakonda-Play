@@ -921,7 +921,7 @@ function vPeople() {
   <div class="f"><label>Role &amp; sign-in access</label><select name="level" data-input="lvl"><option value="">Helper / worker (no sign-in)</option>${ROLES.filter(r => r !== 'Admin' || isAdmin()).map(l => `<option value="${l}" ${lvl === l ? 'selected' : ''}>${ROLE_LABEL[l]}</option>`).join('')}</select></div></div>
   <p class="hint" id="roleinfo">${ROLE_INFO[lvl] || ROLE_INFO['']}</p>
   <div id="signsec" style="${lvl ? '' : 'display:none'}">
-  <div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(a0 && a0.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
+  <div class="f"><label>Login ID</label><input value="${esc(showId(a0 && a0.email) || 'Created for this person in User Logins')}" disabled><input type="hidden" name="email" value="${esc(showId(a0 && a0.email))}"></div>
   <div class="f"><label>Signature: draw or type it on screen, or upload a photo of it on white paper</label><p style="margin:0 0 8px"><button type="button" class="sm" data-act="sigPad">✍ Draw or type signature</button></p><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
   <div class="sigprev" id="sigprev">${a0 && a0.sig ? `<img src="${a0.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
   <div class="f"><label>Background clean-up (move left if grey paper still shows, right if the signature looks faint)</label><input type="range" min="0.80" max="0.95" step="0.01" value="0.88" data-input="sigstr"></div>
@@ -1056,20 +1056,31 @@ async function loadLogins() {
 function vLogins() {
   if (loginUsers === null) { loadLogins(); return '<div class="card"><h3>User Logins</h3><p>Loading…</p></div>'; }
   const prof = em => db.admins.find(a => (a.email || '').toLowerCase() === String(em || '').toLowerCase());
-  return `<div class="grid g2"><div class="card"><h3>Create a login for an employee</h3>
-  <form data-form="createLogin" autocomplete="off"><div class="f"><label>User ID (like staff1, driver1) or an email</label><input name="email" required placeholder="e.g. staff1" autocomplete="off" autocapitalize="none"></div>
+  const eligible = db.admins.filter(a => !loginUsers.some(u => (u.email || '').toLowerCase() === (a.email || '').toLowerCase()));
+  const done = newLogin ? `<div class="card" style="border-left:5px solid var(--accent);margin-bottom:14px"><h3>Login created for ${esc(newLogin.name)}</h3><p>Give them these two things. The password is shown only here, so note it down now.</p><p>User ID: <b>${esc(newLogin.id)}</b><br>Password: <b>${esc(newLogin.password)}</b></p><button class="sm ghost" data-act="dismissLogin">Done, hide this</button></div>` : '';
+  return `${done}<div class="grid g2"><div class="card"><h3>Create a login for an employee</h3>
+  ${eligible.length ? `<form data-form="createLogin" autocomplete="off"><div class="f"><label>Employee (added in Employees with a sign-in role)</label><select name="emp" data-input="empsel" required><option value="">— select employee —</option>${eligible.map(a => `<option value="${a.id}">${esc(a.name)} — ${esc(ROLE_LABEL[a.level] || a.level)}</option>`).join('')}</select></div>
+  <p class="hint" id="idprev" style="margin-top:0">Pick an employee to see the User ID.</p>
   <div class="f"><label>Password (at least 8 characters)</label><input type="text" name="password" required minlength="8" maxlength="72" autocomplete="new-password" placeholder="Choose a password"></div>
-  <button>Create login</button></form>
-  <p class="hint">After creating the login, add the same user ID in Employees (name, role, signature, sign-in access). Give the employee their user ID and password. Only an Admin sees this screen.</p></div>
+  <button>Create login</button></form>` : '<p>Everyone with a sign-in role already has a login.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees to add a person</button></p>'}
+  <p class="hint">The employee must be added in Employees first, with a role other than Helper. The User ID is made from their name and is saved on their profile automatically. Only an Admin sees this screen.</p></div>
   <div class="card"><h3>Logins (${loginUsers.length})</h3>${loginErr ? `<p class="red">${esc(loginErr)}</p>` : ''}
   <div class="scroll"><table><tr><th>User ID</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(showId(u.email))}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Employees.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
 }
+let newLogin = null;
+/* a login name made from the employee's name: suresh.kumar, and suresh.kumar2 if it is taken */
+function suggestId(name) {
+  const taken = new Set([...(loginUsers || []).map(u => (u.email || '').toLowerCase()), ...db.admins.map(a => (a.email || '').toLowerCase())]);
+  let base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'user'; if (base.length < 3) base += '.user'; base = base.slice(0, 26);
+  let id = base, n = 2; while (taken.has(id + LOGIN_DOMAIN)) id = base + n++; return id;
+}
 async function createLogin(d) {
-  const email = loginId(d.email), password = d.password;
-  if (!okLogin(email)) return toast('User ID: 3 to 30 letters, numbers, dot, dash or underscore (like staff1), or a full email'); if (password.length < 8) return toast('Password must be at least 8 characters');
+  const a = db.admins.find(x => x.id == d.emp), password = d.password;
+  if (!a) return toast('Choose the employee'); if (password.length < 8) return toast('Password must be at least 8 characters');
+  const email = a.email ? loginId(a.email) : loginId(suggestId(a.name));
   toast('Creating login…'); const r = await loginCall({ action: 'create', email, password });
   if (!r.ok) return toast(r.error);
-  loginUsers = null; render(); toast('Login created. Give ' + showId(email) + ' the password you chose.');
+  a.email = email; save(); newLogin = { name: a.name, id: showId(email), password }; loginUsers = null; render(); toast('Login created for ' + a.name);
 }
 
 /* ---------- Reports ---------- */
@@ -1146,7 +1157,7 @@ const ACT = {
   period: v => { per.key = v; render(); },
   periodApply: () => { const from = $('#pfrom').value, to = $('#pto').value; if (!from || !to) return toast('Choose both From and To dates'); if (from > to) return toast('From date must be before To date'); if ((new Date(to) - new Date(from)) / 864e5 > 3660) return toast('Choose a range of 10 years or less'); Object.assign(per, { key: 'custom', from, to }); render(); },
   rtab: v => { rpt.tab = v; render(); }, rprint: () => printDoc(reportDoc(reportData())), rpdf: () => { const r = reportData(); reportPdf(r).save(r.title.replace(/\W+/g, '-') + '.pdf'); }, rcsv: () => downloadCsv(reportData()),
-  discBill: v => discountModal(v),
+  discBill: v => discountModal(v), dismissLogin: () => { newLogin = null; render(); },
   loginPass: async v => { const p = prompt('Type the new password (at least 8 characters):'); if (p === null) return; if (p.length < 8) return toast('Password must be at least 8 characters'); const r = await loginCall({ action: 'setPassword', id: v, password: p }); toast(r.ok ? 'Password changed' : r.error); },
   loginDel: async v => { const u = (loginUsers || []).find(x => x.id === v); if (!u || !confirm(`Remove the login ${showId(u.email)}? This person will no longer be able to sign in.`)) return; const r = await loginCall({ action: 'remove', id: v }); if (!r.ok) return toast(r.error); loginUsers = null; render(); toast('Login removed'); },
   printInv: v => printDoc(invoiceDoc(db.bills.find(b => b.id === v))), pdfInv: v => invoicePdf(db.bills.find(b => b.id === v)).save(v + '.pdf'),
@@ -1195,6 +1206,7 @@ document.addEventListener('input', e => {
     $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
   }
   if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
+  if (k === 'empsel') { const a = db.admins.find(x => x.id == e.target.value); $('#idprev').innerHTML = a ? 'User ID will be: <b>' + esc(showId(a.email) || suggestId(a.name)) + '</b>' : 'Pick an employee to see the User ID.'; }
   if (k === 'lvl') { $('#signsec').style.display = e.target.value ? '' : 'none'; $('#roleinfo').textContent = ROLE_INFO[e.target.value] || ROLE_INFO['']; }
   if (k === 'sigstr') { if (!sigPrep) return toast('Choose the signature picture again to adjust it'); try { sigShow(e.target.form, sigRender(sigPrep, +e.target.value)); } catch (er) { toast(er.message); } }
   if (k === 'sigtxt') document.querySelectorAll('.sigtxt').forEach(sp => sp.textContent = e.target.value || 'Your name');
