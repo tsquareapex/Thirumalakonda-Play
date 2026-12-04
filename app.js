@@ -5,12 +5,12 @@ const inr = n => (n < 0 ? '-₹' : '₹') + Math.abs(Number(n || 0)).toLocaleStr
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
 const fmtD = d => d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
-/* SHOP.owner is the WhatsApp / contact number: only from the Admin Profile marked as sender ('' until one is added).
+/* SHOP.owner is the WhatsApp / contact number: only from the Employees marked as sender ('' until one is added).
    No number is built into the code, so a new copy of the app can never use someone else's. */
 const sender = () => (db && db.admins.find(a => a.sender)) || null;
 const SHOP = { name: 'PLYSOFTWARE', get owner() { return sender()?.phone || ''; } };
-const NO_SENDER = 'No WhatsApp number set. Add it in Admin Profile.';
-const fromText = () => SHOP.owner || 'the number saved in Admin Profile';
+const NO_SENDER = 'No WhatsApp number set. Add it in Employees.';
+const fromText = () => SHOP.owner || 'the number saved in Employees';
 const KEY = 'tkp_db_v1';
 
 /* ---------- data ---------- */
@@ -127,7 +127,7 @@ const retDelayed = r => r.status === 'Pending Pickup' && today() > addDays(r.dat
 /* the icon of each entry has the same name (see ICONS in theme.js) */
 const NAV = [['dash', 'Customer Dashboard'], ['sdash', 'Supplier Dashboard'], ['customers', 'Customers'], ['vendors', 'Suppliers'],
   ['bill', 'Customer Bill'], ['sbill', 'Supplier Bill'], ['bills', 'All Bills'], ['returns', 'Returns'],
-  ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports'], ['admin', 'Admin Profile']];
+  ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
 const go = p => { if (p === 'logins' && !isAdmin()) p = 'dash'; page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
@@ -169,7 +169,7 @@ function render() {
   $('#title').textContent = (navList.find(n => n[0] === page) || [])[1] || '';
   renderTop();
   $('#view').innerHTML = ({ dash: vDash, customers: () => vParties('customer'), vendors: () => vParties('vendor'), sdash: vSDash, bill: () => vBill('customer'), sbill: () => vBill('vendor'), bills: vBills,
-    returns: vReturns, route: vRoute, dues: vDues, staff: vStaff, reports: vReports, admin: vAdmin, logins: vLogins })[page]();
+    returns: vReturns, route: vRoute, dues: vDues, staff: vPeople, reports: vReports, admin: vPeople, logins: vLogins })[page]();
   renderOwner();
   if (page === 'bill' || page === 'sbill') recalc();
 }
@@ -386,7 +386,7 @@ function vBill(kind) {
    ${sup ? '' : `<div class="row"><div class="f"><label>Discount % (or enter the amount)</label><input type="number" name="dpct" min="0" max="100" step="any" placeholder="0" data-input="newPct" ${isOwner() ? '' : 'disabled'}></div>
    <div class="f"><label>Discount amount ₹ (or enter the %)</label><input type="number" name="damt" min="0" step="any" placeholder="0" data-input="newAmt" ${isOwner() ? '' : 'disabled'}></div>
    <div class="f"><label>Total after discount</label><div style="font-size:22px" class="gd" id="gnet">₹0</div></div></div>
-   <p class="hint">${isOwner() ? 'Enter either the percentage or the amount, not both. Leave empty for no discount.' : 'Only the owner can give a discount (set Level to Owner in Admin Profile).'}</p>`}
+   <p class="hint">${isOwner() ? 'Enter either the percentage or the amount, not both. Leave empty for no discount.' : 'Only the owner can give a discount (set Level to Owner in Employees).'}</p>`}
    <button>${sup ? 'Save Supplier Bill' : 'Save &amp; Generate Invoice'}</button></form></div>`;
   window.__items = items; setTimeout(addRow, 0); return html;
 }
@@ -689,7 +689,7 @@ function invoiceModal(id) {
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
 function discountModal(id) {
-  if (!isOwner()) { const m = me(); return toast(m ? `Only the owner can give a discount. You are signed in as ${m.name} (${m.level}). In Admin Profile, set Level to Owner and the login email.` : 'Only the owner can give a discount. Add your profile in Admin Profile with Level Owner.'); }
+  if (!isOwner()) { const m = me(); return toast(m ? `Only the owner can give a discount. You are signed in as ${m.name} (${m.level}). In Employees, set Sign-in access to Owner or Admin and enter your login ID.` : 'Only the owner can give a discount. Add your profile in Employees with Level Owner.'); }
   const b = db.bills.find(x => x.id === id), g = grossOf(b), d = discOf(b);
   modal(`<h3>Discount · ${b.id}</h3><p>Bill amount: <b>${inr(g)}</b></p><form data-form="saveDisc" data-id="${id}" data-gross="${g}">
   <div class="row"><div class="f"><label>Discount %</label><input type="number" name="pct" min="0" max="100" step="any" value="${d ? money(d / g * 100) : 0}" data-input="discPct"></div>
@@ -763,7 +763,7 @@ function vReturns() {
 
 /* ---------- Driver route ---------- */
 let routeDriver = '';
-const drivers = () => db.employees.filter(e => e.role === 'Driver');
+const drivers = () => [...db.employees, ...db.admins.map(a => ({ id: a.id, name: a.name, role: a.title, phone: a.phone }))].filter(e => e.role === 'Driver');
 /* the chosen driver; if there is only one driver, that one */
 const chosenDriver = () => drivers().find(e => String(e.id) === routeDriver) || (drivers().length === 1 ? drivers()[0] : null);
 function routeStops() {
@@ -853,7 +853,6 @@ async function remindAll() {
 
 /* ---------- Admin profiles ---------- */
 const LEVELS = ['Owner', 'Staff', 'Admin'];
-let adminEdit = null;
 async function removeStaffRow(id) {
   await saving;
   const { error } = await sb.from('employees').delete().eq('id', id);
@@ -866,40 +865,57 @@ function renderOwner() {
   if ($('#ownerphone')) $('#ownerphone').textContent = SHOP.owner || 'Not set';
   if (bot) bot.textContent = 'WhatsApp number: ' + (SHOP.owner || 'Not set');
 }
-function saveAdmin(d, id) {
-  const email = loginId(d.email), title = (d.title || '').trim(), sigImg = d.sig || '', name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
+/* ---------- Employees: one list for everybody (drivers, sales staff, owners, admins) ---------- */
+let personEdit = null;
+const people = () => [...db.admins.map(a => ({ ...a, job: a.title, admin: true })), ...db.employees.map(x => ({ id: x.id, name: x.name, phone: x.phone, job: x.role, admin: false, level: '' }))];
+function savePerson(d, id) {
+  const name = d.name.trim(), title = (d.title || '').replace(/\|/g, ' ').trim(), level = LEVELS.includes(d.level) ? d.level : '';
+  const a0 = db.admins.find(x => x.id == id), e0 = db.employees.find(x => x.id == id), pid = (a0 || e0 || {}).id || Date.now();
   if (!name) return toast('Enter the name');
-  if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number');
+  if (!level) {
+    if (a0 && a0.sender) return toast('This person is the WhatsApp sender. Choose another sender first, or keep a sign-in access level.');
+    if (d.sender) return toast('To use this number for WhatsApp, choose a sign-in access (Staff, Owner or Admin)');
+    const row = { id: pid, name, role: title || 'Other', phone: (d.phone || '').trim() };
+    if (a0) db.admins = db.admins.filter(x => x !== a0);
+    if (e0) Object.assign(e0, row); else db.employees.push(row);
+    personEdit = null; save(); render(); return toast('Saved');
+  }
+  const email = loginId(d.email), sigImg = d.sig || '', digits = (d.phone || '').replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
+  if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number (needed for sign-in access)');
   if (pnid && !/^\d{5,25}$/.test(pnid)) return toast('Phone number ID must contain digits only (it is not the mobile number or the token)');
-  if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another profile already uses this number');
+  if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another person with sign-in access already uses this number');
   if (email && !okLogin(email)) return toast('Login ID: 3 to 30 letters, numbers, dot, dash or underscore (like staff1), or a full email');
-  if (email && db.admins.some(a => (a.email || '').toLowerCase() === email && a.id != id)) return toast('Another profile already uses this login email');
-  let a = db.admins.find(x => x.id == id);
-  if (a && a.phone !== phone && pnid && pnid === a.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
-  const makeSender = !!d.sender || !db.admins.some(x => x.sender && x !== a);
-  if (!a) { a = { id: Date.now() }; db.admins.push(a); }
-  Object.assign(a, { name, phone, level: LEVELS.includes(d.level) ? d.level : 'Staff', pnid, email, title, sig: sigImg });
+  if (email && db.admins.some(a => (a.email || '').toLowerCase() === email && a.id != id)) return toast('Another person already uses this login ID');
+  if (a0 && a0.phone !== phone && pnid && pnid === a0.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
+  const makeSender = !!d.sender || !db.admins.some(x => x.sender && x !== a0);
+  let a = a0; if (!a) { a = { id: pid }; db.admins.push(a); }
+  if (e0) db.employees = db.employees.filter(x => x !== e0);
+  Object.assign(a, { name, phone, level, pnid, email, title, sig: sigImg });
   if (makeSender) db.admins.forEach(x => x.sender = x === a); else a.sender = false;
-  adminEdit = null; save(); render(); toast('Profile saved');
+  personEdit = null; save(); render(); toast('Saved');
 }
-function vAdmin() {
-  const e = db.admins.find(a => a.id === adminEdit) || {};
-  return `<div class="grid g2"><div class="card"><h3>${e.id ? 'Edit profile' : 'Add admin profile'}</h3><form data-form="saveAdmin" data-id="${e.id || ''}">
+const JOBS = ['Driver', 'Salesman', 'Sales Manager', 'Carpenter', 'Helper', 'Accountant', 'Manager', 'Owner', 'Other'];
+function vPeople() {
+  const a0 = db.admins.find(a => a.id === personEdit), e0 = a0 ? null : db.employees.find(x => x.id === personEdit), e = a0 || e0 || {}, lvl = a0 ? a0.level : '', job = a0 ? a0.title : (e0 ? e0.role : '');
+  const rows = people();
+  return `<div class="grid g2"><div class="card"><h3>${e.id ? 'Edit employee' : 'Add employee'}</h3><form data-form="savePerson" data-id="${e.id || ''}">
   <div class="f"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
-  <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number" required></div>
-  <div class="f"><label>Level</label><select name="level">${LEVELS.map(l => `<option ${(e.level || 'Owner') === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
-  <div class="row"><div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(e.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
-  <div class="f"><label>Designation (printed under the signature)</label><input name="title" value="${esc(e.title)}" placeholder="e.g. Sales Manager"></div></div>
-  <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(e.sig)}">
-  <div class="sigprev" id="sigprev">${e.sig ? `<img src="${e.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
-  <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(e.pnid)}"></div>
-  <label class="chk"><input type="checkbox" name="sender" ${e.sender || !db.admins.length ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label>
-  <button>${e.id ? 'Save changes' : 'Add profile'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelAdmin">Cancel</button>' : ''}</form></div>
-  <div class="card"><h3>Profiles (${db.admins.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (add a profile before sending)'}</p>
-  <p class="hint">To replace the number, press Edit, or add a new profile and choose "Use for WhatsApp".</p>
-  <div class="scroll"><table><tr><th>Name</th><th>Login / signature</th><th>Level</th><th></th></tr>
-  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(a.phone)}${a.title ? ' · ' + esc(a.title) : ''}</small></td><td>${a.email ? esc(showId(a.email)) : '<small class="mut">No login ID</small>'}<br>${a.sig ? `<img class="sigth" src="${a.sig}" alt="Signature">` : '<small class="mut">No signature</small>'}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
-  <p class="hint">Levels: <b>Owner</b> can give discounts. <b>Admin</b> can give discounts and also create logins (User Logins screen). <b>Staff</b> can do neither.</p><p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
+  <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number"></div>
+  <div class="f"><label>Role / designation (also printed under the signature)</label><input name="title" list="jobs" value="${esc(job)}" placeholder="e.g. Driver, Sales Manager"><datalist id="jobs">${JOBS.map(j => `<option>${j}</option>`).join('')}</datalist></div></div>
+  <div class="f"><label>Sign-in access</label><select name="level" data-input="lvl"><option value="">No sign-in (worker / driver only)</option>${LEVELS.map(l => `<option ${lvl === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div id="signsec" style="${lvl ? '' : 'display:none'}">
+  <div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(a0 && a0.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
+  <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
+  <div class="sigprev" id="sigprev">${a0 && a0.sig ? `<img src="${a0.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
+  <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(a0 && a0.pnid)}"></div>
+  <label class="chk"><input type="checkbox" name="sender" ${(a0 && a0.sender) || (!a0 && !db.admins.length) ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label></div>
+  <button>${e.id ? 'Save changes' : 'Add employee'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelPerson">Cancel</button>' : ''}</form></div>
+  <div class="card"><h3>Employees (${rows.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (give someone sign-in access and tick "Use this number for WhatsApp")'}</p>
+  <div class="scroll"><table><tr><th>Name</th><th>Mobile</th><th>Sign-in</th><th></th></tr>
+  ${rows.map(p => `<tr><td><b>${esc(p.name)}</b>${p.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(p.job || '')}</small></td><td>${esc(p.phone)}</td><td>${p.admin ? tag(p.level, 'gold') + '<br><small class="mut">' + (p.email ? esc(showId(p.email)) : 'No login ID') + '</small>' + (p.sig ? `<br><img class="sigth" src="${p.sig}" alt="Signature">` : '') : '<small class="mut">No sign-in</small>'}</td>
+  <td class="acts">${p.admin && !p.sender ? `<button class="sm" data-act="useSender" data-v="${p.id}">Use for WhatsApp</button> ` : ''}<button class="sm ghost" data-act="editPerson" data-v="${p.id}">Edit</button> <button class="sm ghost" data-act="delPerson" data-v="${p.id}" aria-label="Delete">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No employees yet</td></tr>'}</table></div>
+  <p class="hint">Sign-in access: <b>Staff</b> signs in and signs invoices. <b>Owner</b> can also give discounts. <b>Admin</b> can also create logins (User Logins screen). Their name, role and signature are printed on every invoice and statement they print, download or send.</p>
+  <p class="hint">Drivers are picked from here (Role = Driver) in Driver Route. Automatic WhatsApp sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account.</p></div></div>`;
 }
 
 /* ---------- signature picture ---------- */
@@ -946,9 +962,9 @@ function vLogins() {
   <form data-form="createLogin" autocomplete="off"><div class="f"><label>User ID (like staff1, driver1) or an email</label><input name="email" required placeholder="e.g. staff1" autocomplete="off" autocapitalize="none"></div>
   <div class="f"><label>Password (at least 8 characters)</label><input type="text" name="password" required minlength="8" maxlength="72" autocomplete="new-password" placeholder="Choose a password"></div>
   <button>Create login</button></form>
-  <p class="hint">After creating the login, add the same user ID in Admin Profile (name, designation, signature, Level). Give the employee their user ID and password. Only an Admin sees this screen.</p></div>
+  <p class="hint">After creating the login, add the same user ID in Employees (name, role, signature, sign-in access). Give the employee their user ID and password. Only an Admin sees this screen.</p></div>
   <div class="card"><h3>Logins (${loginUsers.length})</h3>${loginErr ? `<p class="red">${esc(loginErr)}</p>` : ''}
-  <div class="scroll"><table><tr><th>User ID</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(showId(u.email))}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Admin Profile.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
+  <div class="scroll"><table><tr><th>User ID</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(showId(u.email))}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Employees.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
 }
 async function createLogin(d) {
   const email = loginId(d.email), password = d.password;
@@ -956,14 +972,6 @@ async function createLogin(d) {
   toast('Creating login…'); const r = await loginCall({ action: 'create', email, password });
   if (!r.ok) return toast(r.error);
   loginUsers = null; render(); toast('Login created. Give ' + showId(email) + ' the password you chose.');
-}
-
-/* ---------- Staff ---------- */
-function vStaff() {
-  return `<div class="grid g2"><div class="card"><h3>Add employee / worker</h3><form data-form="createStaff"><div class="f"><label>Name</label><input name="name" required></div>
-  <div class="row"><div class="f"><label>Role</label><select name="role"><option>Driver</option><option>Salesman</option><option>Carpenter</option><option>Helper</option><option>Accountant</option><option>Other</option></select></div>
-  <div class="f"><label>Phone</label><input name="phone"></div></div><button>Add</button></form></div>
-  <div class="card"><h3>Team (${db.employees.length})</h3><table>${db.employees.map(e => `<tr><td><b>${esc(e.name)}</b></td><td>${tag(e.role, 'gold')}</td><td>${esc(e.phone)}</td><td><button class="sm ghost" data-act="delStaff" data-v="${e.id}">✕</button></td></tr>`).join('')}</table></div></div>`;
 }
 
 /* ---------- Reports ---------- */
@@ -1060,11 +1068,13 @@ const ACT = {
   invoice: invoiceModal, pay: payModal, statement: statementModal,
   deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
-  delStaff: async v => { const e = db.employees.find(x => x.id == v); if (!e || !confirm(`Delete employee ${e.name}?`)) return; if (await removeStaffRow(e.id)) { db.employees = db.employees.filter(x => x !== e); render(); } },
-  sigClear: () => { const f = $('[data-form=saveAdmin]'); if (f) { f.elements.sig.value = ''; f.querySelector('[data-input=sigfile]').value = ''; $('#sigprev').innerHTML = '<span class="mut">No signature added</span>'; } },
-  editAdmin: v => { adminEdit = +v; render(); }, cancelAdmin: () => { adminEdit = null; render(); },
+  sigClear: () => { const f = $('[data-form=savePerson]'); if (f) { f.elements.sig.value = ''; f.querySelector('[data-input=sigfile]').value = ''; $('#sigprev').innerHTML = '<span class="mut">No signature added</span>'; } },
+  editPerson: v => { personEdit = +v; render(); }, cancelPerson: () => { personEdit = null; render(); },
   useSender: v => { const a = db.admins.find(x => x.id == v); if (!confirm(`Use ${a.phone} (${a.name}) as the WhatsApp and invoice number?`)) return; db.admins.forEach(x => x.sender = x === a); save(); render(); toast('WhatsApp number changed to ' + a.phone); },
-  delAdmin: async v => { const a = db.admins.find(x => x.id == v); if (a.sender && db.admins.length > 1) return toast('Choose another WhatsApp sender before deleting this profile'); if (!confirm(`Delete profile ${a.name}?`)) return; if (await removeStaffRow(a.id)) { db.admins = db.admins.filter(x => x !== a); adminEdit = null; render(); } }
+  delPerson: async v => { const a = db.admins.find(x => x.id == v), e = a || db.employees.find(x => x.id == v); if (!e) return;
+    if (a && a.sender && db.admins.length > 1) return toast('Choose another WhatsApp sender before deleting this person');
+    if (!confirm(`Delete ${e.name}?` + (a && a.email ? ` Their login ${showId(a.email)} stays until you remove it in User Logins.` : ''))) return;
+    if (await removeStaffRow(e.id)) { if (a) db.admins = db.admins.filter(x => x !== a); else db.employees = db.employees.filter(x => x !== e); personEdit = null; render(); } }
 };
 document.addEventListener('focusin', e => { if (e.target.dataset?.input === 'place') showSug(e.target); });
 document.addEventListener('click', e => { if (!e.target.closest('.placebox')) { const sb = $('#sug'); if (sb) sb.innerHTML = ''; } const el = e.target.closest('[data-act]'); if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el.dataset.v, el); });
@@ -1084,6 +1094,7 @@ document.addEventListener('input', e => {
     $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
   }
   if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
+  if (k === 'lvl') $('#signsec').style.display = e.target.value ? '' : 'none';
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
@@ -1100,10 +1111,9 @@ document.addEventListener('submit', e => {
   const d = Object.fromEntries(new FormData(e.target)), id = e.target.dataset.id;
   if (f === 'createParty') { const type = e.target.dataset.type; const nid = addParty({ ...d, type }); save(); closeModal(); sel[type] = nid; render(); toast('Created ' + nid); }
   if (f === 'saveParty') { Object.assign(P(id), d, { tol: +d.tol }); save(); closeModal(); render(); toast('Saved'); }
-  if (f === 'saveAdmin') return saveAdmin(d, id);
+  if (f === 'savePerson') return savePerson(d, id);
   if (f === 'saveDisc') return saveDisc(d, id);
   if (f === 'createLogin') return createLogin(d);
-  if (f === 'createStaff') { db.employees.push({ id: Date.now(), ...d }); save(); render(); toast('Employee added'); }
   if (f === 'pay') { db.bills.find(b => b.id === id).pays.push({ date: d.date, amt: +d.amt }); save(); closeModal(); render(); toast('Payment recorded'); }
   if (f === 'editBill') return saveBillEdit(d, id);
   if (f === 'createBill') {
