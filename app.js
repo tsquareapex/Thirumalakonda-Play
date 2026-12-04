@@ -18,16 +18,19 @@ const SB_URL = 'https://yynulnhsifaefpjelcls.supabase.co', SB_KEY = 'sb_publisha
 let sb = null, db = null, snap = {}, saving = null;
 const blank = () => ({ seq: {}, nextBill: 1, nextRet: 1, parties: [], bills: [], returns: [], employees: [], admins: [] });
 /* admin profiles share the employees table (no database change needed); the role column holds "admin|level|sender|phone number ID" */
-const adminRole = a => ['admin', a.level, a.sender ? 1 : 0, a.pnid || ''].join('|');
+const adminRole = a => ['admin', a.level, a.sender ? 1 : 0, a.pnid || '', a.email || '', a.title || '', a.sig || ''].join('|');
 const isAdminRow = e => String(e.role).startsWith('admin|');
-const toAdmin = e => { const [, level, snd, pnid] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '' }; };
+const toAdmin = e => { const [, level, snd, pnid, email, title, sig] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '', email: email || '', title: title || '', sig: sig || '' }; };
+/* who is signed in: the profile whose login email matches; otherwise the WhatsApp sender profile */
+let authEmail = '';
+const me = () => { const e = authEmail.toLowerCase(); return (e && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || sender() || db.admins[0] || null; };
 
 /* ---------- Supabase persistence (only changed rows are written) ---------- */
 const sig = (row, b) => JSON.stringify([row, b && [b.items, b.pays]]);
 const rowsOf = () => {
   const r = {};
   db.parties.forEach(p => r['parties:' + p.id] = ['parties', { id: p.id, type: p.type, name: p.name, phone: p.phone, email: p.email, address: p.address, city: p.city, state: p.state, tolerance_days: p.tol, created_at: p.created }]);
-  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery }, b]);
+  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery + (b.disc > 0 ? '|' + b.disc : '') }, b]);
   db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status }]);
   db.employees.forEach(e => r['employees:' + e.id] = ['employees', { id: e.id, name: e.name, role: e.role, phone: e.phone }]);
   db.admins.forEach(a => r['employees:' + a.id] = ['employees', { id: a.id, name: a.name, role: adminRole(a), phone: a.phone }]);
@@ -56,7 +59,7 @@ async function load() {
   const [ps, bs, it, py, rs, em, sq] = await Promise.all(['parties', 'bills', 'bill_items', 'payments', 'returns', 'employees', 'code_seq'].map(q));
   db = blank();
   db.parties = ps.map(p => ({ id: p.id, type: p.type, name: p.name, phone: p.phone || '', email: p.email || '', address: p.address || '', city: p.city || '', state: p.state, tol: p.tolerance_days, created: (p.created_at || '').slice(0, 10) }));
-  db.bills = bs.map(b => ({ id: b.id, partyId: b.party_id, date: b.bill_date, total: +b.total, delivery: b.delivery,
+  db.bills = bs.map(b => ({ id: b.id, partyId: b.party_id, date: b.bill_date, total: +b.total, delivery: String(b.delivery || 'Pending').split('|')[0], disc: +String(b.delivery || '').split('|')[1] || 0,
     items: it.filter(i => i.bill_id === b.id).map(i => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price })),
     pays: py.filter(p => p.bill_id === b.id).map(p => ({ date: p.paid_on, amt: +p.amount })) }));
   db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, amount: +r.amount, date: r.returned_on, status: r.status, driver: '' }));
@@ -85,12 +88,16 @@ function addBill(partyId, date, items, paid, delivery) {
   const id = 'INV-' + String(db.nextBill++).padStart(4, '0');
   db.seq[BILL_SEQ] = db.nextBill - 1;
   const total = items.reduce((s, i) => s + i.qty * i.price, 0);
-  db.bills.push({ id, partyId, date, items, total, pays: paid > 0 ? [{ date, amt: +paid }] : [], delivery: delivery || 'Pending' });
+  db.bills.push({ id, partyId, date, items, total, disc: 0, pays: paid > 0 ? [{ date, amt: +paid }] : [], delivery: delivery || 'Pending' });
   return id;
 }
 
 /* ---------- ledger helpers ---------- */
 const P = id => db.parties.find(p => p.id === id);
+/* discount: b.total is always the amount after discount, so dues and statements stay right */
+const grossOf = b => money(b.items.reduce((s, i) => s + i.qty * i.price, 0));
+const discOf = b => Math.min(b.disc || 0, grossOf(b));
+const isOwner = () => me()?.level === 'Owner';
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
 /* returns are credited against the bill the goods came from */
 const retOf = b => db.returns.filter(r => r.billId === b.id).reduce((s, r) => s + r.amount, 0);
@@ -124,11 +131,11 @@ const waLink = (phone, text) => `https://wa.me/91${String(phone).replace(/\D/g, 
 
 /* date, bell and profile in the top bar */
 function renderTop() {
-  const late = dueBills('customer').filter(isOver).length, bc = $('#bellcount'), a = sender(), name = a ? a.name : SHOP.name;
+  const late = dueBills('customer').filter(isOver).length, bc = $('#bellcount'), a = me(), name = a ? a.name : SHOP.name;
   $('#today').textContent = fmtD(today());
   bc.textContent = late > 99 ? '99+' : late; bc.classList.toggle('hidden', !late);
   $('#bell').title = late ? `${late} bill(s) are past their tolerance days` : 'No bill is past its tolerance days';
-  $('#profname').textContent = name; $('#proflevel').textContent = a ? a.level : 'Admin';
+  $('#profname').textContent = name; $('#proflevel').textContent = a ? (a.title || a.level) : 'Admin';
   $('#profav').textContent = a ? name.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || 'PS' : 'PS';
 }
 /* search box: customers, suppliers and bills */
@@ -411,9 +418,9 @@ function saveBillEdit(d, id) {
   if (rets.length && d.delivery !== 'Delivered') return toast('A bill with returns must stay Delivered');
   const pays = b.pays.map((x, n) => ({ date: x.date, amt: +d['pay' + n] || 0 }));
   if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
-  const total = items.reduce((t, i) => t + i.qty * i.price, 0);
+  const gross = money(items.reduce((t, i) => t + i.qty * i.price, 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
   if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
-  Object.assign(b, { date: d.date || b.date, delivery: d.delivery, items, total, pays: pays.filter(x => x.amt > 0) });
+  Object.assign(b, { date: d.date || b.date, delivery: d.delivery, items, total, disc, pays: pays.filter(x => x.amt > 0) });
   save(); render(); invoiceModal(id); toast(id + ' updated');
 }
 const deletingBills = new Set();
@@ -476,20 +483,24 @@ function inWords(n) {
   return out.trim();
 }
 function printDoc(html) { $('#printarea').innerHTML = html; setTimeout(() => window.print(), 50); }
-const docHead = (title, right = '') => `<div class="pd-hd"><div><div class="pd-shop">${SHOP.name}</div><div>Plywood &amp; Interior Materials</div>${SHOP.owner ? `<div>Ph: ${SHOP.owner}</div>` : ''}</div><div class="pd-r"><b class="pd-title">${title}</b>${right}</div></div>`;
-const partyBlock = p => `<div class="pd-party"><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)}<br>Phone: ${esc(p.phone || '-')}</div>`;
+const docHead = (title, right = '') => `<div class="pd-hd"><div class="pd-brand"><div class="pd-shop">${SHOP.name}</div><div class="pd-tag">Plywood &amp; Interior Materials</div>${SHOP.owner ? `<div class="pd-ph">Ph: ${esc(SHOP.owner)}</div>` : ''}</div><div class="pd-r"><b class="pd-title">${title}</b>${right}</div></div>`;
+const partyBlock = (p, label = 'Billed to') => `<div class="pd-party"><small>${label}</small><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)}<br>Phone: ${esc(p.phone || '-')}</div>`;
+const repBlock = label => { const m = me(); return m ? `<div class="pd-party pd-rep"><small>${label}</small><b>${esc(m.name)}</b>${m.title ? '<br>' + esc(m.title) : ''}${m.phone ? '<br>Ph: ' + esc(m.phone) : ''}</div>` : ''; };
+/* signature of the person who prints or sends the document */
+const signBlock = custLabel => { const m = me(); return `<div class="pd-sign"><div class="pd-cust"><div class="pd-img"></div><div class="pd-line"></div><small>${custLabel}</small></div>
+  <div class="pd-own"><small class="pd-for">For ${SHOP.name}</small><div class="pd-img">${m && m.sig ? `<img src="${m.sig}" alt="Signature">` : ''}</div><div class="pd-line"></div><b>${esc(m ? m.name : 'Authorised signatory')}</b>${m && m.title ? '<br><small>' + esc(m.title) + '</small>' : ''}${m && m.phone ? '<br><small>Ph: ' + esc(m.phone) + '</small>' : ''}</div></div>`; };
+const docFoot = '<div class="pd-foot">Thank you for your business &nbsp;·&nbsp; This is a computer generated document</div>';
 
 function invoiceDoc(b) {
-  const p = P(b.partyId), sup = p.type === 'vendor';
-  return `<div class="pdoc">${docHead(sup ? 'PURCHASE BILL' : 'TAX INVOICE', `<div>Bill No: <b>${b.id}</b></div><div>Date: ${fmtD(b.date)}</div>`)}
-  ${partyBlock(p)}
+  const p = P(b.partyId), sup = p.type === 'vendor', row = (l, v, c = '') => `<div class="${c}"><span>${l}</span><b>${v}</b></div>`;
+  return `<div class="pdoc">${docHead(sup ? 'PURCHASE BILL' : 'TAX INVOICE', `<div>Bill No: <b>${b.id}</b></div><div>Date: ${fmtD(b.date)}</div>`)}<div class="pd-body">
+  <div class="pd-info">${partyBlock(p, sup ? 'Supplier' : 'Billed to')}${repBlock(sup ? 'Prepared by' : 'Sales representative')}</div>
   <table class="pd-t"><thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>
-  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="5" class="r">Total</td><td class="r">${inr(b.total)}</td></tr>${retOf(b) > 0 ? `<tr><td colspan="5" class="r">Less: returns</td><td class="r">${inr(retOf(b))}</td></tr>` : ''}<tr><td colspan="5" class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
-  ${creditOf(b) > 0 ? `<tr><td colspan="5" class="r">Credit to adjust</td><td class="r">${inr(creditOf(b))}</td></tr>` : ''}<tr class="pd-big"><td colspan="5" class="r">Balance due</td><td class="r">${inr(dueOf(b))}</td></tr></tfoot></table>
-  <p><b>Amount in words:</b> ${inWords(b.total)} Rupees Only</p>
-  <p class="pd-note">Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy. Thank you for your business!</p>
-  <div class="pd-sign"><div>Customer signature</div><div>For ${SHOP.name}</div></div></div>`;
+  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}</tbody></table>
+  <div class="pd-bottom"><div class="pd-words"><small>Amount in words</small><b>${inWords(b.total)} Rupees Only</b></div>
+  <div class="pd-tots">${discOf(b) > 0 ? row('Subtotal', inr(grossOf(b))) + row(`Discount (${money(discOf(b) / grossOf(b) * 100)}%)`, '- ' + inr(discOf(b))) : ''}${row('Total', inr(b.total))}${retOf(b) > 0 ? row('Less: returns', inr(retOf(b))) : ''}${row('Paid', inr(paidOf(b)))}${creditOf(b) > 0 ? row('Credit to adjust', inr(creditOf(b))) : ''}${row('Balance due', inr(dueOf(b)), 'pd-big')}</div></div>
+  <p class="pd-note">Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy.</p>
+  ${signBlock(sup ? 'Supplier signature' : 'Customer signature')}</div>${docFoot}</div>`;
 }
 function statementData(id) {
   const p = P(id), l = ledger(id);
@@ -499,60 +510,98 @@ function statementData(id) {
   return { p, l, rows, head: ['Date', 'Details', p.type === 'vendor' ? 'Purchase' : 'Sale (+)', 'Paid / Return (-)', 'Balance'] };
 }
 function statementDoc(id) {
-  const { p, l, rows, head } = statementData(id), m = v => v === '' ? '' : inr(v);
-  return `<div class="pdoc">${docHead('ACCOUNT STATEMENT', `<div>As on: ${fmtD(today())}</div>`)}${partyBlock(p)}
-  <table class="pd-t pd-sum"><tr><th>${p.type === 'vendor' ? 'Total purchases' : 'Total sales'}</th><th>Paid</th><th>Returns</th><th>Balance ${p.type === 'vendor' ? 'payable' : 'due'}</th></tr>
-  <tr><td>${inr(l.total)}</td><td>${inr(l.paid)}</td><td>${inr(l.ret)}</td><td><b>${inr(l.balance)}</b></td></tr></table>
+  const { p, l, rows, head } = statementData(id), m = v => v === '' ? '' : inr(v), sup = p.type === 'vendor';
+  return `<div class="pdoc">${docHead('ACCOUNT STATEMENT', `<div>As on: <b>${fmtD(today())}</b></div>`)}<div class="pd-body">
+  <div class="pd-info">${partyBlock(p, sup ? 'Supplier' : 'Customer')}${repBlock('Prepared by')}</div>
+  <div class="pd-cards"><div><small>${sup ? 'Total purchases' : 'Total sales'}</small><b>${inr(l.total)}</b></div><div><small>Paid</small><b>${inr(l.paid)}</b></div><div><small>Returns</small><b>${inr(l.ret)}</b></div><div class="pd-bal"><small>Balance ${sup ? 'payable' : 'due'}</small><b>${inr(l.balance)}</b></div></div>
   <table class="pd-t"><thead><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>
-  ${rows.map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td class="r">${m(r[2])}</td><td class="r">${m(r[3])}</td><td class="r">${inr(r[4])}</td></tr>`).join('') || '<tr><td colspan="5">No transactions</td></tr>'}</tbody></table>
-  ${dueNow(l) > 0 ? `<p class="pd-note"><b>Overdue amount: ${inr(dueNow(l))}</b> - kindly arrange payment at the earliest.</p>` : ''}<p class="pd-note">This is a computer generated statement.</p></div>`;
+  ${rows.map(r => `<tr><td class="nw">${r[0]}</td><td>${esc(r[1])}</td><td class="r">${m(r[2])}</td><td class="r">${m(r[3])}</td><td class="r"><b>${inr(r[4])}</b></td></tr>`).join('') || '<tr><td colspan="5">No transactions</td></tr>'}</tbody></table>
+  ${dueNow(l) > 0 ? `<p class="pd-alert"><b>Overdue amount: ${inr(dueNow(l))}</b> - kindly arrange payment at the earliest.</p>` : ''}
+  ${signBlock(sup ? 'Supplier acknowledgement' : 'Customer acknowledgement')}</div>${docFoot}</div>`;
 }
 function reportDoc(r) {
   const cell = (v, t) => t === 'm' ? inr(v) : esc(v ?? '');
-  return `<div class="pdoc">${docHead(r.title.toUpperCase(), `<div>Generated: ${fmtD(today())}</div>`)}<p class="pd-note">${esc(r.sub)}</p>
+  return `<div class="pdoc">${docHead(r.title.toUpperCase(), `<div>Generated: ${fmtD(today())}</div>`)}<div class="pd-body"><p class="pd-note">${esc(r.sub)}</p>
   <table class="pd-t"><thead><tr>${r.head.map((h, i) => `<th class="${r.types[i] !== 't' ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>
   ${r.rows.map(row => `<tr>${row.map((v, i) => `<td class="${r.types[i] !== 't' ? 'r' : ''}">${cell(v, r.types[i])}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${r.head.length}">No records for the selected filters</td></tr>`}</tbody>
-  ${r.foot ? `<tfoot><tr>${r.foot.map((v, i) => `<td class="${r.types[i] !== 't' ? 'r' : ''}">${v === '' ? '' : cell(v, r.types[i])}</td>`).join('')}</tr></tfoot>` : ''}</table></div>`;
+  ${r.foot ? `<tfoot><tr>${r.foot.map((v, i) => `<td class="${r.types[i] !== 't' ? 'r' : ''}">${v === '' ? '' : cell(v, r.types[i])}</td>`).join('')}</tr></tfoot>` : ''}</table></div>${docFoot}</div>`;
 }
 
 /* PDF files (jsPDF) */
-function pdfBase(title, lines) {
+const NAVY = [19, 35, 63], GOLD = [242, 163, 58], CREAM = [250, 245, 234];
+function pdfBase(title, lines, rightLines = []) {
   const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(19, 35, 63); doc.text(SHOP.name, 40, 46);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(90); doc.text('Plywood & Interior Materials' + (SHOP.owner ? '  |  Ph: ' + SHOP.owner : ''), 40, 60);
-  doc.setDrawColor(242, 163, 58); doc.setLineWidth(2.5); doc.line(40, 68, 555, 68);
-  doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(title, 40, 92);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10); let y = 108; lines.forEach(t => { doc.text(t, 40, y); y += 14; });
-  return { doc, y };
+  doc.setFillColor(...NAVY); doc.rect(0, 0, 595, 86, 'F'); doc.setFillColor(...GOLD); doc.rect(0, 86, 595, 4, 'F');
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(255, 255, 255); doc.text(SHOP.name, 40, 42);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(232, 200, 140); doc.text('Plywood & Interior Materials' + (SHOP.owner ? '  |  Ph: ' + SHOP.owner : ''), 40, 60);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...GOLD); doc.text(title, 555, 36, { align: 'right' });
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(255, 255, 255); rightLines.forEach((t, i) => doc.text(t, 555, 52 + i * 12, { align: 'right' }));
+  const h = lines.length * 14 + 14;
+  doc.setFillColor(...CREAM); doc.rect(40, 106, 515, h, 'F'); doc.setFillColor(...GOLD); doc.rect(40, 106, 4, h, 'F');
+  doc.setFontSize(10); doc.setTextColor(30, 36, 56); lines.forEach((t, i) => { doc.setFont('helvetica', i === 0 ? 'bold' : 'normal'); doc.text(t, 54, 124 + i * 14); });
+  return { doc, y: 106 + h + 8 };
 }
 function pdfTable(doc, y, head, rows, foot, rightCols) {
-  doc.autoTable({ startY: y + 4, head: [head], body: rows, foot: foot ? [foot] : undefined, theme: 'grid', styles: { fontSize: 9, cellPadding: 4, lineColor: [214, 205, 185] },
-    headStyles: { fillColor: [19, 35, 63], textColor: [255, 255, 255] }, footStyles: { fillColor: [253, 238, 208], textColor: 0, fontStyle: 'bold' },
-    columnStyles: Object.fromEntries(rightCols.map(i => [i, { halign: 'right' }])), margin: { left: 40, right: 40 } });
+  doc.autoTable({ startY: y + 4, head: [head], body: rows, foot: foot ? [foot] : undefined, theme: 'grid', styles: { fontSize: 9, cellPadding: 5, lineColor: [232, 222, 200], textColor: [30, 36, 56] },
+    headStyles: { fillColor: NAVY, textColor: [255, 255, 255] }, footStyles: { fillColor: [253, 238, 208], textColor: 0, fontStyle: 'bold' }, alternateRowStyles: { fillColor: [252, 249, 242] },
+    columnStyles: Object.fromEntries(rightCols.map(i => [i, { halign: 'right' }])), margin: { left: 40, right: 40, bottom: 50 } });
   return doc.lastAutoTable.finalY;
 }
-function invoicePdf(b) {
-  const p = P(b.partyId), { doc, y } = pdfBase(p.type === 'vendor' ? 'PURCHASE BILL' : 'TAX INVOICE', [`Bill No: ${b.id}     Date: ${fmtD(b.date)}`, `${p.name} (${p.id})`, `${p.address} ${p.city}, ${p.state}   Phone: ${p.phone || '-'}`]);
-  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Qty', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, rs(i.price), rs(i.qty * i.price)]),
-    ['', '', '', '', 'Total', rs(b.total)], [3, 4, 5]);
-  doc.setFontSize(10); doc.text((retOf(b) > 0 ? `Returns: ${rs(retOf(b))}     ` : '') + `Paid: ${rs(paidOf(b))}     Balance due: ${rs(dueOf(b))}` + (creditOf(b) > 0 ? `     Credit: ${rs(creditOf(b))}` : ''), 40, e + 22); doc.text('Amount in words: ' + inWords(b.total) + ' Rupees Only', 40, e + 38);
-  doc.setFontSize(8); doc.setTextColor(100); doc.text(`Payment due within ${p.tol} days of bill date. Thank you for your business!`, 40, e + 58);
+/* page footer + page numbers on every page */
+function pdfFoot(doc) {
+  const n = doc.getNumberOfPages() || 1;
+  for (let i = 1; i <= n; i++) {
+    doc.setPage(i); doc.setDrawColor(...GOLD); doc.setLineWidth(1); doc.line(40, 812, 555, 812);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120, 120, 120); doc.text(SHOP.name + '  |  computer generated document', 40, 826); doc.text('Page ' + i + ' of ' + n, 555, 826, { align: 'right' });
+  }
   return doc;
 }
+/* signature block: the signed-in person's name, designation and signature picture */
+function pdfSign(doc, y, custLabel) {
+  if (y > 670) { doc.addPage(); y = 50; }
+  const m = me(); y += 34;
+  doc.setDrawColor(150, 150, 150); doc.setLineWidth(0.6); doc.line(40, y + 44, 200, y + 44);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); doc.text(custLabel, 40, y + 56);
+  doc.text('For ' + SHOP.name, 555, y - 4, { align: 'right' });
+  if (m && m.sig) { try { doc.addImage(m.sig, 'PNG', 435, y, 120, 40); } catch (e) { console.warn('signature not added', e); } }
+  doc.line(395, y + 44, 555, y + 44);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...NAVY); doc.text(m ? m.name : 'Authorised signatory', 555, y + 58, { align: 'right' });
+  const sub = [m && m.title, m && m.phone ? 'Ph: ' + m.phone : ''].filter(Boolean).join('   |   ');
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); if (sub) doc.text(sub, 555, y + 70, { align: 'right' });
+  return y + 76;
+}
+function invoicePdf(b) {
+  const p = P(b.partyId), sup = p.type === 'vendor', m = me();
+  const { doc, y } = pdfBase(sup ? 'PURCHASE BILL' : 'TAX INVOICE', [(sup ? 'Supplier: ' : 'Billed to: ') + p.name + ' (' + p.id + ')', `${p.address} ${p.city}, ${p.state}`, 'Phone: ' + (p.phone || '-')],
+    ['Bill No: ' + b.id, 'Date: ' + fmtD(b.date), ...(m ? [(sup ? 'Prepared by: ' : 'Sales rep: ') + m.name] : [])]);
+  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Qty', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, rs(i.price), rs(i.qty * i.price)]), null, [3, 4, 5]);
+  if (e > 640) { doc.addPage(); e = 40; }
+  const rows = discOf(b) > 0 ? [['Subtotal', rs(grossOf(b))], ['Discount (' + money(discOf(b) / grossOf(b) * 100) + '%)', '- ' + rs(discOf(b))], ['Total', rs(b.total)]] : [['Total', rs(b.total)]]; if (retOf(b) > 0) rows.push(['Less: returns', rs(retOf(b))]); rows.push(['Paid', rs(paidOf(b))]); if (creditOf(b) > 0) rows.push(['Credit to adjust', rs(creditOf(b))]);
+  let ty = e + 22; doc.setFontSize(10);
+  rows.forEach(([l, v]) => { doc.setFont('helvetica', 'normal'); doc.setTextColor(70, 70, 70); doc.text(l, 360, ty); doc.text(v, 555, ty, { align: 'right' }); doc.setDrawColor(226, 216, 194); doc.setLineWidth(0.5); doc.line(350, ty + 6, 555, ty + 6); ty += 19; });
+  doc.setFillColor(...NAVY); doc.rect(350, ty - 5, 205, 28, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(255, 255, 255); doc.text('Balance due', 360, ty + 13); doc.setTextColor(...GOLD); doc.text(rs(dueOf(b)), 548, ty + 13, { align: 'right' });
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120, 120, 120); doc.text('Amount in words', 40, e + 22);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...NAVY); doc.text(inWords(b.total) + ' Rupees Only', 40, e + 36, { maxWidth: 290 });
+  ty += 46; doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); doc.text(`Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy.`, 40, ty);
+  pdfSign(doc, ty, sup ? 'Supplier signature' : 'Customer signature');
+  return pdfFoot(doc);
+}
 function statementPdf(id) {
-  const { p, l, rows, head } = statementData(id), { doc, y } = pdfBase('ACCOUNT STATEMENT', [`${p.name} (${p.id})`, `${p.address} ${p.city}, ${p.state}   Phone: ${p.phone || '-'}`, `As on ${fmtD(today())}`]);
-  const e = pdfTable(doc, y, ['Total ' + (p.type === 'vendor' ? 'purchases' : 'sales'), 'Paid', 'Returns', 'Balance ' + (p.type === 'vendor' ? 'payable' : 'due')], [[rs(l.total), rs(l.paid), rs(l.ret), rs(l.balance)]], null, [0, 1, 2, 3]);
+  const { p, l, rows, head } = statementData(id), sup = p.type === 'vendor', m = me();
+  const { doc, y } = pdfBase('ACCOUNT STATEMENT', [(sup ? 'Supplier: ' : 'Customer: ') + p.name + ' (' + p.id + ')', `${p.address} ${p.city}, ${p.state}`, 'Phone: ' + (p.phone || '-')], ['As on ' + fmtD(today()), ...(m ? ['Prepared by: ' + m.name] : [])]);
+  const e = pdfTable(doc, y, ['Total ' + (sup ? 'purchases' : 'sales'), 'Paid', 'Returns', 'Balance ' + (sup ? 'payable' : 'due')], [[rs(l.total), rs(l.paid), rs(l.ret), rs(l.balance)]], null, [0, 1, 2, 3]);
   const e2 = pdfTable(doc, e + 8, head, rows.map(r => [r[0], r[1], r[2] === '' ? '' : rs(r[2]), r[3] === '' ? '' : rs(r[3]), rs(r[4])]), null, [2, 3, 4]);
-  let ly = e2 + 24; if (ly > 780) { doc.addPage(); ly = 50; }
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text(`Total balance ${p.type === 'vendor' ? 'payable' : 'due'}: ${rs(l.balance)}`, 40, ly);
+  let ly = e2 + 26; if (ly > 700) { doc.addPage(); ly = 50; }
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...NAVY); doc.text(`Total balance ${sup ? 'payable' : 'due'}: ${rs(l.balance)}`, 40, ly);
   if (dueNow(l) > 0) { doc.setTextColor(200, 30, 40); doc.setFontSize(10); doc.text(`Overdue amount: ${rs(dueNow(l))} - kindly arrange payment at the earliest.`, 40, ly + 18); }
-  return doc;
+  pdfSign(doc, ly + 20, sup ? 'Supplier acknowledgement' : 'Customer acknowledgement');
+  return pdfFoot(doc);
 }
 function reportPdf(r) {
   const { doc, y } = pdfBase(r.title, [r.sub, 'Generated ' + fmtD(today())]);
   const m = (v, t) => t === 'm' ? rs(v) : (v ?? '');
   pdfTable(doc, y, r.head, r.rows.map(row => row.map((v, i) => m(v, r.types[i]))), r.foot ? r.foot.map((v, i) => v === '' ? '' : m(v, r.types[i])) : null, r.types.map((t, i) => t !== 't' ? i : -1).filter(i => i >= 0));
-  return doc;
+  return pdfFoot(doc);
 }
 async function sharePdf(doc, name, text, phone) {
   const file = new File([doc.output('blob')], name, { type: 'application/pdf' });
@@ -577,7 +626,7 @@ async function apiSend(doc, filename, text, party, kind) {
     return '';
   } catch (e) { return e.message || String(e); }
 }
-const invoiceText = b => { const p = P(b.partyId), tail = `Total: ${inr(b.total)}, ${retOf(b) > 0 ? `Returns: ${inr(retOf(b))}, ` : ''}Paid: ${inr(paidOf(b))}, ${p.type === 'vendor' ? 'Balance payable' : 'Balance'}: ${inr(dueOf(b))}.`;
+const invoiceText = b => { const p = P(b.partyId), tail = `${discOf(b) > 0 ? `Discount: ${inr(discOf(b))}, ` : ''}Total: ${inr(b.total)}, ${retOf(b) > 0 ? `Returns: ${inr(retOf(b))}, ` : ''}Paid: ${inr(paidOf(b))}, ${p.type === 'vendor' ? 'Balance payable' : 'Balance'}: ${inr(dueOf(b))}.`;
   return p.type === 'vendor' ? `Dear ${p.name}, ${SHOP.name} has recorded purchase bill ${b.id} dated ${fmtD(b.date)}. ${tail}` : `Dear ${p.name}, thank you for your order with ${SHOP.name}. Your invoice ${b.id} dated ${fmtD(b.date)} is attached. ${tail}`; };
 /* amount to ask for: overdue bills, never more than the balance left after returns */
 const dueNow = l => Math.max(0, Math.min(l.overdue, l.balance));
@@ -616,22 +665,28 @@ async function sendWhatsApp(doc, filename, text, party, kind) {
   manualJob = { doc, filename, text, phone: party.phone };
   waStatus(filename, 'bad', `NOT sent: ${err}`, !!phone10(party));
 }
-function invoiceHtml(b) {
-  const p = P(b.partyId);
-  return `<div class="inv"><div class="hd"><div><h2>${SHOP.name}</h2>Plywood &amp; Interior Materials${SHOP.owner ? ' · Ph: ' + SHOP.owner : ''}</div><div style="text-align:right"><b>${p.type === 'vendor' ? 'PURCHASE BILL' : 'INVOICE'}</b><br>${b.id}<br>${fmtD(b.date)}</div></div>
-  <p><b>${esc(p.name)}</b> (${p.id})<br>${esc(p.address)} ${esc(p.city)}, ${esc(p.state)} · ${esc(p.phone)}</p>
-  <table><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr>
-  ${b.items.map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}
-  <tr><td colspan=4 class="r"><b>Total</b></td><td class="r"><b>${inr(b.total)}</b></td></tr>${retOf(b) > 0 ? `<tr><td colspan=4 class="r">Less: returns</td><td class="r">${inr(retOf(b))}</td></tr>` : ''}<tr><td colspan=4 class="r">Paid</td><td class="r">${inr(paidOf(b))}</td></tr>
-  ${creditOf(b) > 0 ? `<tr><td colspan=4 class="r">Credit to adjust</td><td class="r">${inr(creditOf(b))}</td></tr>` : ''}<tr><td colspan=4 class="r"><b>Balance due</b></td><td class="r"><b>${inr(dueOf(b))}</b></td></tr></table>
-  <p style="font-size:12px;color:#555">Payment due within ${p.tol} days of bill date. Thank you for your business!</p></div>`;
-}
 function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
   const msg = invoiceText(b);
-  modal(invoiceHtml(b) + `<p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
-   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
+  modal('<div class="scroll">' + invoiceDoc(b) + `</div><p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
+   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}${p.type !== 'vendor' && isOwner() ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
+}
+function discountModal(id) {
+  if (!isOwner()) return toast('Only the owner can give a discount');
+  const b = db.bills.find(x => x.id === id), g = grossOf(b), d = discOf(b);
+  modal(`<h3>Discount · ${b.id}</h3><p>Bill amount: <b>${inr(g)}</b></p><form data-form="saveDisc" data-id="${id}" data-gross="${g}">
+  <div class="row"><div class="f"><label>Discount %</label><input type="number" name="pct" min="0" max="100" step="any" value="${d ? money(d / g * 100) : 0}" data-input="discPct"></div>
+  <div class="f"><label>Discount amount (₹)</label><input type="number" name="amt" min="0" max="${g}" step="any" value="${d}" data-input="discAmt"></div></div>
+  <p>Amount after discount: <b class="gd" id="discNet">${inr(g - d)}</b></p><p class="hint">Type either the percentage or the amount, the other one fills in by itself. Enter 0 to remove the discount.</p>
+  <button>Save discount</button> <button type="button" class="ghost" data-act="invoice" data-v="${id}">Cancel</button></form>`);
+}
+function saveDisc(d, id) {
+  if (!isOwner()) return toast('Only the owner can give a discount');
+  const b = db.bills.find(x => x.id === id), g = grossOf(b), amt = money(Math.max(0, +d.amt || 0));
+  if (amt > g) return toast('Discount cannot be more than the bill amount ' + inr(g));
+  if (paidOf(b) + retOf(b) > money(g - amt) + 0.005) return toast(`Already paid/returned ${inr(paidOf(b) + retOf(b))}. A discount of ${inr(amt)} would leave the bill below that. Use a smaller discount.`);
+  Object.assign(b, { disc: amt, total: money(g - amt) }); save(); render(); invoiceModal(id); toast(amt ? 'Discount saved' : 'Discount removed');
 }
 function payModal(id) {
   const b = db.bills.find(x => x.id === id);
@@ -642,12 +697,8 @@ function statementModal(id) {
   const { p, l, rows, head } = statementData(id), od = l.bills.filter(isOver), link = `${location.href.split('#')[0]}#statement/${id}`;
   const msg = statementText(id);
   const m = v => v === '' ? '' : inr(v);
-  modal(`<h2 class="gold" style="margin-top:0">${SHOP.name}</h2><h3>Account Statement - ${esc(p.name)} (${p.id})</h3>
-  <p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">${ic('download')}Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
-  <div class="grid g4"><div class="card kpi"><small>${p.type === 'vendor' ? 'Purchases (+)' : 'Sales (+)'}</small><b>${inr(l.total)}</b></div><div class="card kpi green"><small>Paid (-)</small><b>${inr(l.paid)}</b></div>
-  <div class="card kpi"><small>Returns (-)</small><b>${inr(l.ret)}</b></div><div class="card kpi ${l.balance > 0 ? 'red' : 'green'}"><small>Balance</small><b>${inr(l.balance)}</b></div></div>
-  <div class="scroll"><table style="margin-top:12px"><tr>${head.map((h, i) => `<th class="${i > 1 ? 'r' : ''}">${h}</th>`).join('')}</tr>
-  ${rows.map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td class="r">${m(r[2])}</td><td class="r green">${m(r[3])}</td><td class="r"><b>${inr(r[4])}</b></td></tr>`).join('') || '<tr><td colspan=5 class="mut">No transactions yet</td></tr>'}</table></div>
+  modal(`<p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">${ic('download')}Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
+  <div class="scroll">${statementDoc(id)}</div>
   <h3 style="margin-top:14px">WhatsApp message (${p.type === 'vendor' ? 'payment update' : od.length ? 'overdue reminder' : 'statement'})</h3><div class="msg">${esc(msg)}</div>
   <p class="hint">"Send on WhatsApp" sends this statement as a PDF straight away from ${fromText()}. If it cannot be sent, the reason is shown at the top.</p>`);
 }
@@ -710,7 +761,7 @@ function routePdf(driver) {
   const { stops, cities } = routeStops(), clean = t => String(t ?? '').replace(/×/g, 'x');
   const { doc, y } = pdfBase('DRIVER ROUTE LIST', [`Date: ${fmtD(today())}`, driver ? `Driver: ${driver.name}` : 'Driver: -']);
   pdfTable(doc, y, ['Town', 'Task', 'Customer', 'Phone', 'Address', 'Details'], cities.flatMap(c => stops[c].map(s => [c, s.k, s.p.name, s.p.phone || '-', s.p.address || '-', clean(s.t) + (s.late ? ' (DELAYED)' : '')])), null, []);
-  return doc;
+  return pdfFoot(doc);
 }
 const routeFile = d => `Driver-route-${today()}-${d.id}.pdf`;
 function sendRoute() {
@@ -800,16 +851,18 @@ function renderOwner() {
   if (bot) bot.textContent = 'WhatsApp number: ' + (SHOP.owner || 'Not set');
 }
 function saveAdmin(d, id) {
-  const name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
+  const email = (d.email || '').trim().toLowerCase(), title = (d.title || '').trim(), sigImg = d.sig || '', name = d.name.trim(), digits = d.phone.replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
   if (!name) return toast('Enter the name');
   if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number');
   if (pnid && !/^\d{5,25}$/.test(pnid)) return toast('Phone number ID must contain digits only (it is not the mobile number or the token)');
   if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another profile already uses this number');
+  if (email && !/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid login email');
+  if (email && db.admins.some(a => (a.email || '').toLowerCase() === email && a.id != id)) return toast('Another profile already uses this login email');
   let a = db.admins.find(x => x.id == id);
   if (a && a.phone !== phone && pnid && pnid === a.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
   const makeSender = !!d.sender || !db.admins.some(x => x.sender && x !== a);
   if (!a) { a = { id: Date.now() }; db.admins.push(a); }
-  Object.assign(a, { name, phone, level: LEVELS.includes(d.level) ? d.level : 'Staff', pnid });
+  Object.assign(a, { name, phone, level: LEVELS.includes(d.level) ? d.level : 'Staff', pnid, email, title, sig: sigImg });
   if (makeSender) db.admins.forEach(x => x.sender = x === a); else a.sender = false;
   adminEdit = null; save(); render(); toast('Profile saved');
 }
@@ -819,15 +872,44 @@ function vAdmin() {
   <div class="f"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
   <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number" required></div>
   <div class="f"><label>Level</label><select name="level">${LEVELS.map(l => `<option ${(e.level || 'Owner') === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+  <div class="row"><div class="f"><label>Login email (the email this person signs in with)</label><input type="email" name="email" value="${esc(e.email)}" placeholder="name@gmail.com"></div>
+  <div class="f"><label>Designation (printed under the signature)</label><input name="title" value="${esc(e.title)}" placeholder="e.g. Sales Manager"></div></div>
+  <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(e.sig)}">
+  <div class="sigprev" id="sigprev">${e.sig ? `<img src="${e.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
   <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(e.pnid)}"></div>
   <label class="chk"><input type="checkbox" name="sender" ${e.sender || !db.admins.length ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label>
   <button>${e.id ? 'Save changes' : 'Add profile'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelAdmin">Cancel</button>' : ''}</form></div>
   <div class="card"><h3>Profiles (${db.admins.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (add a profile before sending)'}</p>
   <p class="hint">To replace the number, press Edit, or add a new profile and choose "Use for WhatsApp".</p>
-  <div class="scroll"><table><tr><th>Name</th><th>Mobile</th><th>Level</th><th></th></tr>
-  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}</td><td>${esc(a.phone)}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
-  <p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
+  <div class="scroll"><table><tr><th>Name</th><th>Login / signature</th><th>Level</th><th></th></tr>
+  ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(a.phone)}${a.title ? ' · ' + esc(a.title) : ''}</small></td><td>${a.email ? esc(a.email) : '<small class="mut">No login email</small>'}<br>${a.sig ? `<img class="sigth" src="${a.sig}" alt="Signature">` : '<small class="mut">No signature</small>'}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
+  <p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
 }
+
+/* ---------- signature picture ---------- */
+function sigFromFile(file) {
+  return new Promise((ok, no) => {
+    if (!/^image\//.test(file.type)) return no(new Error('Choose a picture file'));
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onerror = () => { URL.revokeObjectURL(url); no(new Error('Could not read this picture')); };
+    img.onload = () => {
+      const W = 360, H = 120, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
+      const k = Math.min(W / img.width, H / img.height), w = img.width * k, h = img.height * k;
+      g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.drawImage(img, (W - w) / 2, (H - h) / 2, w, h); URL.revokeObjectURL(url);
+      const d = g.getImageData(0, 0, W, H), px = d.data;
+      for (let i = 0; i < px.length; i += 4) { const lum = (px[i] + px[i + 1] + px[i + 2]) / 3; px[i + 3] = lum >= 225 ? 0 : lum <= 140 ? 255 : Math.round((225 - lum) / 85 * 255); }
+      g.putImageData(d, 0, 0); ok(c.toDataURL('image/png'));
+    };
+    img.src = url;
+  });
+}
+document.addEventListener('change', async e => {
+  if (e.target.dataset.input !== 'sigfile') return;
+  const f = e.target.files[0]; if (!f) return;
+  if (f.size > 8e6) { e.target.value = ''; return toast('Picture is too big. Choose one under 8 MB'); }
+  try { const s = await sigFromFile(f); const form = e.target.closest('form'); form.elements.sig.value = s; $('#sigprev').innerHTML = `<img src="${s}" alt="Signature">`; toast('Signature ready. Press Save changes'); }
+  catch (er) { e.target.value = ''; toast(er.message); }
+});
 
 /* ---------- Staff ---------- */
 function vStaff() {
@@ -911,6 +993,7 @@ const ACT = {
   period: v => { per.key = v; render(); },
   periodApply: () => { const from = $('#pfrom').value, to = $('#pto').value; if (!from || !to) return toast('Choose both From and To dates'); if (from > to) return toast('From date must be before To date'); if ((new Date(to) - new Date(from)) / 864e5 > 3660) return toast('Choose a range of 10 years or less'); Object.assign(per, { key: 'custom', from, to }); render(); },
   rtab: v => { rpt.tab = v; render(); }, rprint: () => printDoc(reportDoc(reportData())), rpdf: () => { const r = reportData(); reportPdf(r).save(r.title.replace(/\W+/g, '-') + '.pdf'); }, rcsv: () => downloadCsv(reportData()),
+  discBill: v => discountModal(v),
   printInv: v => printDoc(invoiceDoc(db.bills.find(b => b.id === v))), pdfInv: v => invoicePdf(db.bills.find(b => b.id === v)).save(v + '.pdf'),
   shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', invoiceText(b), p, 'invoice'); },
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
@@ -929,6 +1012,7 @@ const ACT = {
   deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
   delStaff: async v => { const e = db.employees.find(x => x.id == v); if (!e || !confirm(`Delete employee ${e.name}?`)) return; if (await removeStaffRow(e.id)) { db.employees = db.employees.filter(x => x !== e); render(); } },
+  sigClear: () => { const f = $('[data-form=saveAdmin]'); if (f) { f.elements.sig.value = ''; f.querySelector('[data-input=sigfile]').value = ''; $('#sigprev').innerHTML = '<span class="mut">No signature added</span>'; } },
   editAdmin: v => { adminEdit = +v; render(); }, cancelAdmin: () => { adminEdit = null; render(); },
   useSender: v => { const a = db.admins.find(x => x.id == v); if (!confirm(`Use ${a.phone} (${a.name}) as the WhatsApp and invoice number?`)) return; db.admins.forEach(x => x.sender = x === a); save(); render(); toast('WhatsApp number changed to ' + a.phone); },
   delAdmin: async v => { const a = db.admins.find(x => x.id == v); if (a.sender && db.admins.length > 1) return toast('Choose another WhatsApp sender before deleting this profile'); if (!confirm(`Delete profile ${a.name}?`)) return; if (await removeStaffRow(a.id)) { db.admins = db.admins.filter(x => x !== a); adminEdit = null; render(); } }
@@ -945,6 +1029,11 @@ document.addEventListener('input', e => {
   if (k === 'billStatus') { billView[billTab].status = e.target.value; render(); $('#billstatus').focus(); }
   if (k === 'billParty') { billView[billTab].party = e.target.value; render(); $('#billparty').focus(); }
   if (k === 'driver') { routeDriver = e.target.value; render(); }
+  if (k === 'discPct' || k === 'discAmt') {
+    const f = e.target.form, g = +f.dataset.gross || 0;
+    if (k === 'discPct') { const p = Math.min(100, Math.max(0, +e.target.value || 0)); f.elements.amt.value = money(g * p / 100); } else { const a = Math.min(g, Math.max(0, +e.target.value || 0)); f.elements.pct.value = g ? money(a / g * 100) : 0; }
+    $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
+  }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
@@ -962,6 +1051,7 @@ document.addEventListener('submit', e => {
   if (f === 'createParty') { const type = e.target.dataset.type; const nid = addParty({ ...d, type }); save(); closeModal(); sel[type] = nid; render(); toast('Created ' + nid); }
   if (f === 'saveParty') { Object.assign(P(id), d, { tol: +d.tol }); save(); closeModal(); render(); toast('Saved'); }
   if (f === 'saveAdmin') return saveAdmin(d, id);
+  if (f === 'saveDisc') return saveDisc(d, id);
   if (f === 'createStaff') { db.employees.push({ id: Date.now(), ...d }); save(); render(); toast('Employee added'); }
   if (f === 'pay') { db.bills.find(b => b.id === id).pays.push({ date: d.date, amt: +d.amt }); save(); closeModal(); render(); toast('Payment recorded'); }
   if (f === 'editBill') return saveBillEdit(d, id);
@@ -997,11 +1087,11 @@ async function start() {
 $('#lform').onsubmit = async e => {
   e.preventDefault(); $('#lerr').textContent = '';
   const { error } = await sb.auth.signInWithPassword({ email: $('#lemail').value.trim(), password: $('#lpass').value });
-  if (error) $('#lerr').textContent = error.message; else start();
+  if (error) $('#lerr').textContent = error.message; else { authEmail = $('#lemail').value.trim(); start(); }
 };
 ACT.logout = async () => { await sb.auth.signOut(); location.reload(); };
 (async () => {
   sb = supabase.createClient(SB_URL, SB_KEY);
   const { data } = await sb.auth.getSession();
-  if (data.session) start();
+  if (data.session) { authEmail = data.session.user?.email || ''; start(); }
 })();
