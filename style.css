@@ -272,3 +272,7 @@ table.pd-t{width:100%;border-collapse:collapse;margin:6px 0 10px}
 .dbtn{background:#1e9a68;color:#fff;border:0;border-radius:12px;padding:12px 22px;font-size:16px;font-weight:700;cursor:pointer;white-space:nowrap}.dbtn:hover{background:#17835a}.dbtn.pick{background:#e0861a}
 #snack{position:fixed;left:50%;bottom:26px;transform:translate(-50%,30px);background:#1c2a4a;color:#fff;border-radius:12px;padding:12px 14px 12px 20px;display:flex;align-items:center;gap:18px;font-size:15px;box-shadow:0 8px 28px rgba(0,0,0,.28);opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:92vw}
 #snack.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}#snack button{background:transparent;border:0;color:#ffc766;font-weight:800;letter-spacing:.06em;cursor:pointer;font-size:14px;padding:6px 8px}
+.ordq{display:block;font-size:13px;font-weight:500;color:#5a647d;margin-top:2px}.ordq b{color:#1c3560;font-size:15px}
+.dqbox{display:flex;flex-direction:column;align-items:flex-end;margin-left:auto}.dqbox label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5a647d}
+.dq{width:84px;padding:9px 10px;font-size:18px;font-weight:700;text-align:center;border:2px solid var(--line);border-radius:10px}
+.pd-t td.short{color:#c8283a;font-weight:700}
