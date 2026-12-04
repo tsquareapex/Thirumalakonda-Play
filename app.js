@@ -474,12 +474,12 @@ const BILL_STATUS = {
 };
 /* All Bills has two sections; each remembers its own filters ('' = everyone) */
 let billTab = 'customer';
-const billView = { customer: { party: '', status: 'all' }, vendor: { party: '', status: 'all' } };
+const billView = { customer: { party: '', status: 'pending' }, vendor: { party: '', status: 'pending' } };
 function vBills() {
   const sup = billTab === 'vendor', who = sup ? 'supplier' : 'customer', view = billView[billTab], names = BILL_STATUS[billTab];
   const all = db.bills.filter(b => P(b.partyId)?.type === billTab), mine = all.filter(b => !view.party || b.partyId === view.party);
-  const bs = mine.filter(b => view.status === 'all' || statusOf(b) === view.status).reverse();
-  const count = k => mine.filter(b => k === 'all' || statusOf(b) === k).length;
+  const bs = mine.filter(b => statusOf(b) === view.status).reverse();
+  const count = k => mine.filter(b => statusOf(b) === k).length;
   const sum = f => bs.reduce((t, b) => t + f(b), 0);
   const ps = db.parties.filter(p => p.type === billTab).sort((a, b) => a.name.localeCompare(b.name));
   const total = k => db.bills.filter(b => P(b.partyId)?.type === k).length;
@@ -487,14 +487,13 @@ function vBills() {
   return `<div class="billtabs">${[['customer', 'Customer Bills'], ['vendor', 'Supplier Bills']].map(([k, l]) => `<button type="button" class="${k === billTab ? '' : 'ghost'}" aria-pressed="${k === billTab}" data-act="billTab" data-v="${k}">${ic(k === 'customer' ? 'customers' : 'vendors')}${l} (${total(k)})</button>`).join('')}</div>
   <div class="card scroll"><div class="billbar"><label for="billparty">${sup ? 'Supplier' : 'Customer'}</label>
   <select id="billparty" data-input="billParty"><option value="">All ${who}s</option>${ps.map(c => `<option value="${c.id}" ${c.id === view.party ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select>
-  <label for="billstatus">Status</label>
-  <select id="billstatus" data-input="billStatus">${[['all', 'All bills'], ...Object.entries(names).map(([k, v]) => [k, v[0]])].map(([k, l]) => `<option value="${k}" ${k === view.status ? 'selected' : ''}>${l} (${count(k)})</option>`).join('')}</select>
   <span class="mut">${sup ? 'To pay' : 'To collect'} on these bills: <b class="red">${inr(sum(dueOf))}</b></span></div>
+  <div class="billtabs stagetabs">${[['pending', sup ? '1. Receiving' : '1. Delivery'], ['unpaid', '2. Payment'], ['paid', '3. Paid']].map(([k, l]) => `<button type="button" class="${k === view.status ? '' : 'ghost'}" aria-pressed="${k === view.status}" data-act="stageTab" data-v="${k}">${l} (${count(k)})</button>`).join('')}</div>
   <table class="bills"><tr><th>Bill</th><th>Date</th><th>${sup ? 'Supplier' : 'Customer'}</th><th class="r">Total</th>${sup ? '' : '<th class="r">Return deducted</th>'}<th class="r">Paid</th><th class="r">Due</th><th>Status</th><th></th></tr>
   ${bs.map(b => { const [label, colour] = names[statusOf(b)]; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td class="nw">${b.id}</td><td class="nw">${fmtD(b.date)}</td><td>${esc(P(b.partyId).name)}</td>
   <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${tag(label, colour)}</td>
   <td class="acts">${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
-  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${(view.status === 'all' ? 'No ' + who + ' bills' : 'No bills with status "' + names[view.status][0] + '"') + (view.party ? ' for this ' + who : '')}</td></tr>`}</table></div>`;
+  ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${'Nothing here: no ' + who + ' bills in "' + ({ pending: sup ? 'Receiving' : 'Delivery', unpaid: 'Payment', paid: 'Paid' })[view.status] + '"' + (view.party ? ' for this ' + who : '')}</td></tr>`}</table></div>`;
 }
 /* ---------- Documents: print layout, PDF, WhatsApp share ---------- */
 const rs = n => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -1167,7 +1166,7 @@ const ACT = {
   manualSend: () => { const j = manualJob; if (j) sharePdf(j.doc, j.filename, j.text, j.phone); }, remindAll, dueMode: v => { dueMode = v; render(); }, dueTab: v => { dueTab = v; render(); },
   gsParty: v => { const p = P(v); clearSearch(); filt = ''; sel[p.type] = v; go(p.type === 'vendor' ? 'vendors' : 'customers'); },
   gsBill: v => { clearSearch(); invoiceModal(v); }, bell: () => { dueTab = 'customer'; dueMode = 'tolerance'; go('dues'); },
-  go: v => go(v), billTab: v => { billTab = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
+  go: v => go(v), billTab: v => { billTab = v; render(); }, stageTab: v => { billView[billTab].status = v; render(); }, closeModal, print: () => window.print(), addRow, addEditRow: () => itemRow($('#eitems')),
   delRow: (v, el) => { const t = el.closest('table'); el.closest('tr').remove(); if (t.rows.length === 1) itemRow(t); recalc(); },
   editBill: editBillModal, delBill: deleteBill, retStatus: v => { retStatus = v; $('#retRegister').innerHTML = retRegister(retSel); }, sendRoute,
   pdfRoute: () => routePdf(chosenDriver()).save('Driver-route-' + today() + '.pdf'),
@@ -1240,7 +1239,7 @@ document.addEventListener('submit', e => {
     if (+d.dpct > 0 && +d.damt > 0) return toast('Enter either the discount % or the discount amount, not both');
     const bid = addBill(d.party, d.date, items, can('pay') ? Math.min(Math.max(+d.paid || 0, 0), money(tot - disc)) : 0, d.delivery);
     if (disc > 0) { const nb = db.bills.find(x => x.id === bid); nb.disc = disc; nb.total = money(tot - disc); }
-    save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: 'all' }; go('bills'); invoiceModal(bid);
+    save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: (() => { const nb = db.bills.find(x => x.id === bid); return nb ? statusOf(nb) : 'pending'; })() }; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
     const lines = returnLines(d.party), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
