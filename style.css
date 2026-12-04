@@ -250,3 +250,8 @@ table.pd-t{width:100%;border-collapse:collapse;margin:6px 0 10px}
   .pdoc{border:0;border-radius:0;min-width:0}
   tr{page-break-inside:avoid}thead{display:table-header-group}
 }
+
+/* role limits: no payment buttons or fields for roles without payment access; the driver never sees money */
+.nopay [data-act=pay]{display:none!important}
+.nopay .f:has([name=paid]),.nopay .f:has([name^=pay]){display:none}
+.isdriver #retRegister tr>*:nth-child(4){display:none}

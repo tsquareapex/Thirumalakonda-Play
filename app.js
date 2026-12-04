@@ -20,7 +20,7 @@ const blank = () => ({ seq: {}, nextBill: 1, nextRet: 1, parties: [], bills: [],
 /* admin profiles share the employees table (no database change needed); the role column holds "admin|level|sender|phone number ID" */
 const adminRole = a => ['admin', a.level, a.sender ? 1 : 0, a.pnid || '', a.email || '', a.title || '', a.sig || ''].join('|');
 const isAdminRow = e => String(e.role).startsWith('admin|');
-const toAdmin = e => { const [, level, snd, pnid, email, title, sig] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '', email: email || '', title: title || '', sig: sig || '' }; };
+const toAdmin = e => { const [, level, snd, pnid, email, title, sig] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level: level === 'Staff' ? 'Staff1' : level, sender: snd === '1', pnid: pnid || '', email: email || '', title: title || DESIG[level === 'Staff' ? 'Staff1' : level] || '', sig: sig || '' }; };
 /* who is signed in: the profile whose login email matches; otherwise the WhatsApp sender profile */
 let authEmail = '';
 /* a plain user ID such as staff1 is stored as staff1@plysoftware.app (Supabase logins need an email-shaped name) */
@@ -29,7 +29,14 @@ const loginId = v => { v = String(v || '').trim().toLowerCase(); return v && !v.
 const showId = v => String(v || '').endsWith(LOGIN_DOMAIN) ? v.slice(0, -LOGIN_DOMAIN.length) : String(v || '');
 const okLogin = v => v.endsWith(LOGIN_DOMAIN) ? /^[a-z0-9._-]{3,30}@plysoftware\.app$/.test(v) : /^\S+@\S+\.\S+$/.test(v);
 const meStrict = () => { const e = authEmail.toLowerCase(); return (e && db && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || null; };
-const isAdmin = () => meStrict()?.level === 'Admin';
+const ALLP = ['dash', 'sdash', 'customers', 'vendors', 'bill', 'sbill', 'bills', 'returns', 'dues', 'route', 'staff', 'reports'];
+const ACCESS = { Admin: [...ALLP, 'logins', 'pay', 'discount'], Owner: [...ALLP, 'pay', 'discount'], Accountant: ['dues', 'bills', 'customers', 'vendors', 'reports', 'pay'], Driver: ['route', 'returns'],
+  Staff1: ['bill', 'sbill', 'bills', 'customers', 'vendors', 'returns', 'route'], Staff2: ['bill', 'sbill', 'bills', 'customers', 'vendors', 'returns', 'route'] };
+const HOME = { Admin: 'dash', Owner: 'dash', Accountant: 'dues', Driver: 'route', Staff1: 'bill', Staff2: 'bill' };
+/* the signed-in person's role; before any Admin profile exists, every login acts as Admin so the first Admin can be set up */
+const roleNow = () => { if (!db) return 'Admin'; const m = meStrict(); if (m) return m.level; return db.admins.some(a => a.level === 'Admin') ? '' : 'Admin'; };
+const can = k => (ACCESS[roleNow()] || []).includes(k);
+const isAdmin = () => can('logins');
 const me = () => { const e = authEmail.toLowerCase(); return (e && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || sender() || db.admins[0] || null; };
 
 /* ---------- Supabase persistence (only changed rows are written) ---------- */
@@ -104,7 +111,7 @@ const P = id => db.parties.find(p => p.id === id);
 /* discount: b.total is always the amount after discount, so dues and statements stay right */
 const grossOf = b => money(b.items.reduce((s, i) => s + i.qty * i.price, 0));
 const discOf = b => Math.min(b.disc || 0, grossOf(b));
-const isOwner = () => ['Owner', 'Admin'].includes(me()?.level);
+const isOwner = () => can('discount');
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
 /* returns are credited against the bill the goods came from */
 const retOf = b => db.returns.filter(r => r.billId === b.id).reduce((s, r) => s + r.amount, 0);
@@ -129,7 +136,7 @@ const NAV = [['dash', 'Customer Dashboard'], ['sdash', 'Supplier Dashboard'], ['
   ['bill', 'Customer Bill'], ['sbill', 'Supplier Bill'], ['bills', 'All Bills'], ['returns', 'Returns'],
   ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
-const go = p => { if (p === 'logins' && !isAdmin()) p = 'dash'; page = p; $('#side').classList.remove('open'); render(); };
+const go = p => { if (!can(p)) p = HOME[roleNow()] || 'none'; page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
 function modal(html) { $('#mbody').innerHTML = html; $('#modal').classList.remove('hidden'); }
 const closeModal = () => $('#modal').classList.add('hidden');
@@ -140,9 +147,12 @@ const waLink = (phone, text) => `https://wa.me/91${String(phone).replace(/\D/g, 
 function renderTop() {
   const late = dueBills('customer').filter(isOver).length, bc = $('#bellcount'), a = me(), name = a ? a.name : SHOP.name;
   $('#today').textContent = fmtD(today());
+  const r = roleNow(); document.body.classList.toggle('nopay', !can('pay')); document.body.classList.toggle('isdriver', r === 'Driver');
+  $('#gs').style.display = can('customers') ? '' : 'none'; $('#bell').style.display = can('dues') ? '' : 'none';
+  const chat = r === 'Admin' || r === 'Owner'; $('#botbtn').style.display = chat ? '' : 'none'; if (!chat) $('#bot').classList.add('hidden');
   bc.textContent = late > 99 ? '99+' : late; bc.classList.toggle('hidden', !late);
   $('#bell').title = late ? `${late} bill(s) are past their tolerance days` : 'No bill is past its tolerance days';
-  $('#profname').textContent = name; $('#proflevel').textContent = a ? (a.title || a.level) : 'Admin';
+  $('#profname').textContent = name; $('#proflevel').textContent = a ? (ROLE_LABEL[a.level] || a.level) : 'Admin';
   $('#profav').textContent = a ? name.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || 'PS' : 'PS';
 }
 /* search box: customers, suppliers and bills */
@@ -163,13 +173,13 @@ function showSearch() {
 const clearSearch = () => { $('#gsin').value = ''; $('#gsres').classList.add('hidden'); };
 
 function render() {
-  if (page === 'logins' && !isAdmin()) page = 'dash';
-  const navList = isAdmin() ? [...NAV, ['logins', 'User Logins']] : NAV;
+  if (!can(page)) page = HOME[roleNow()] || 'none';
+  const navList = [...NAV, ['logins', 'User Logins']].filter(n => can(n[0]));
   $('#nav').innerHTML = navList.map(([k, l]) => `<a class="${k === page ? 'on' : ''}" data-act="go" data-v="${k}">${ic(k)}<span>${l}</span></a>`).join('');
   $('#title').textContent = (navList.find(n => n[0] === page) || [])[1] || '';
   renderTop();
   $('#view').innerHTML = ({ dash: vDash, customers: () => vParties('customer'), vendors: () => vParties('vendor'), sdash: vSDash, bill: () => vBill('customer'), sbill: () => vBill('vendor'), bills: vBills,
-    returns: vReturns, route: vRoute, dues: vDues, staff: vPeople, reports: vReports, admin: vPeople, logins: vLogins })[page]();
+    returns: vReturns, route: vRoute, dues: vDues, staff: vPeople, reports: vReports, logins: vLogins, none: vNone })[page]();
   renderOwner();
   if (page === 'bill' || page === 'sbill') recalc();
 }
@@ -432,7 +442,7 @@ function saveBillEdit(d, id) {
     if (now.reduce((t, i) => t + i.qty, 0) < done || (old && now.some(i => i.price !== old.price))) return toast(`${done} of "${key.trim()}" was returned. Keep its name and price, with quantity ${done} or more.`);
   }
   if (rets.length && d.delivery !== 'Delivered') return toast('A bill with returns must stay Delivered');
-  const pays = b.pays.map((x, n) => ({ date: x.date, amt: +d['pay' + n] || 0 }));
+  const pays = b.pays.map((x, n) => ({ date: x.date, amt: can('pay') ? (+d['pay' + n] || 0) : x.amt }));
   if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
   const gross = money(items.reduce((t, i) => t + i.qty * i.price, 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
   if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
@@ -685,7 +695,7 @@ function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
   const msg = invoiceText(b);
   modal('<div class="scroll">' + invoiceDoc(b) + `</div><p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
-   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}${p.type !== 'vendor' ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
+   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${can('bill') ? billBtns(b) : ''}${p.type !== 'vendor' ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
 function discountModal(id) {
@@ -705,6 +715,7 @@ function saveDisc(d, id) {
   Object.assign(b, { disc: amt, total: money(g - amt) }); save(); render(); invoiceModal(id); toast(amt ? 'Discount saved' : 'Discount removed');
 }
 function payModal(id) {
+  if (!can('pay')) return toast('Only an Accountant, Owner or Admin can record payments');
   const b = db.bills.find(x => x.id === id);
   modal(`<h3>Record payment · ${b.id}</h3><p>Due: <b class="red">${inr(dueOf(b))}</b></p><form data-form="pay" data-id="${id}"><div class="row"><div class="f"><label>Amount</label><input type="number" name="amt" value="${dueOf(b)}" max="${dueOf(b)}" min="1"></div>
   <div class="f"><label>Date</label><input type="date" name="date" value="${today()}"></div></div><button>Mark Paid</button></form>`);
@@ -755,6 +766,7 @@ function retRegister(pid) {
 }
 function vReturns() {
   const cs = db.parties.filter(p => p.type === 'customer');
+  if (roleNow() === 'Driver') return `<div class="grid"><div class="card scroll" id="retRegister">${retRegister('')}</div></div>`;
   return `<div class="grid"><div class="card"><h3>Record material returned by customer (add several items at once)</h3><form data-form="createReturn">
    <div class="f" style="max-width:420px"><label>Customer</label><select name="party" data-input="retParty" required><option value="">— select —</option>${cs.map(c => `<option value="${c.id}" ${c.id === retSel ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select></div>
    <div id="retLines">${retTable(retSel)}</div></form></div>
@@ -763,14 +775,14 @@ function vReturns() {
 
 /* ---------- Driver route ---------- */
 let routeDriver = '';
-const drivers = () => [...db.employees, ...db.admins.map(a => ({ id: a.id, name: a.name, role: a.title, phone: a.phone }))].filter(e => e.role === 'Driver');
+const drivers = () => [...db.employees, ...db.admins.filter(a => a.level === 'Driver').map(a => ({ id: a.id, name: a.name, role: 'Driver', phone: a.phone }))].filter(e => e.role === 'Driver');
 /* the chosen driver; if there is only one driver, that one */
 const chosenDriver = () => drivers().find(e => String(e.id) === routeDriver) || (drivers().length === 1 ? drivers()[0] : null);
 function routeStops() {
   const stops = {};
   const add = (city, o) => (stops[city] = stops[city] || []).push(o);
-  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', p: P(b.partyId), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
-  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', p: P(r.partyId), t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
+  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
+  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
   return { stops, cities: Object.keys(stops).sort() };
 }
 function routePdf(driver) {
@@ -794,13 +806,13 @@ function vRoute() {
   const text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
   return `<div class="card"><h3>Today's route — grouped by town so the driver covers each area in one trip</h3>
   ${cities.map(c => `<div class="card" style="margin-bottom:10px"><b class="gd">${ic('route')}${esc(c)}</b> <span class="mut">(${stops[c].length} stop${stops[c].length > 1 ? 's' : ''})</span>
-   ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}</div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups</p>'}
-  <h3>Send to driver</h3>
+   ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}<div style="margin-top:6px">${s.k === 'Deliver' ? `<button class="sm" data-act="deliver" data-v="${esc(s.id)}">Delivered ✓</button>` : `<button class="sm" data-act="picked" data-v="${esc(s.id)}">Picked ✓</button>`}</div></div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups</p>'}
+  ${roleNow() === 'Driver' ? '' : `<h3>Send to driver</h3>
   ${list.length ? `<div class="f" style="max-width:420px"><label>Driver</label><select data-input="driver"><option value="">— select driver —</option>${list.map(e => `<option value="${e.id}" ${d && d.id === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.phone || 'no number')}</option>`).join('')}</select></div>`
     : '<p class="red">No drivers yet. Add an employee with the role Driver and a mobile number.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees</button></p>'}
   <div class="msg">${esc(text)}</div>
   ${cities.length ? `<p><button class="wa" data-act="sendRoute">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="pdfRoute">${ic('download')}Download PDF</button></p><div id="routestatus" data-file="${d ? routeFile(d) : ''}"></div>
-  <p class="hint">The driver receives the route list as a PDF from ${fromText()}. Nothing is sent until you click.</p>` : ''}</div>`;
+  <p class="hint">The driver receives the route list as a PDF from ${fromText()}. Nothing is sent until you click.</p>` : ''}`}</div>`;
 }
 
 /* ---------- Due reminders ---------- */
@@ -852,7 +864,12 @@ async function remindAll() {
 }
 
 /* ---------- Admin profiles ---------- */
-const LEVELS = ['Owner', 'Staff', 'Admin'];
+/* roles: Admin and Owner see everything (only Admin creates logins); Accountant = payments; Driver = deliveries and returns; Staff 1/2 = booking and tracking, no payments. Helper = no sign-in. */
+const ROLES = ['Admin', 'Owner', 'Accountant', 'Driver', 'Staff1', 'Staff2'], LEVELS = ROLES;
+const ROLE_LABEL = { Admin: 'Admin', Owner: 'Owner', Accountant: 'Accountant', Driver: 'Driver', Staff1: 'Staff 1', Staff2: 'Staff 2' };
+const DESIG = { Admin: 'Admin', Owner: 'Owner', Accountant: 'Accountant', Driver: 'Driver', Staff1: 'Sales Staff', Staff2: 'Sales Staff' };
+const ROLE_INFO = { '': 'Is only listed in your records. No sign-in.', Admin: 'everything, and the only role that creates logins.', Owner: 'everything except creating logins.', Accountant: 'payment screens only (Due Reminders, All Bills, Customers, Suppliers, Reports).',
+  Driver: 'only Driver Route and Returns: marks items delivered or picked up.', Staff1: 'books customer and supplier bills, tracks deliveries and returns. No payment screens.', Staff2: 'same as Staff 1.' };
 async function removeStaffRow(id) {
   await saving;
   const { error } = await sb.from('employees').delete().eq('id', id);
@@ -861,29 +878,30 @@ async function removeStaffRow(id) {
 }
 function renderOwner() {
   const a = sender(), el = $('#ownerbox'), bot = $('#botfrom');
-  if (el) el.textContent = a ? `${a.name} (${a.level})` : 'WhatsApp number';
+  if (el) el.textContent = a ? `${a.name} (${ROLE_LABEL[a.level] || a.level})` : 'WhatsApp number';
   if ($('#ownerphone')) $('#ownerphone').textContent = SHOP.owner || 'Not set';
   if (bot) bot.textContent = 'WhatsApp number: ' + (SHOP.owner || 'Not set');
 }
-/* ---------- Employees: one list for everybody (drivers, sales staff, owners, admins) ---------- */
+/* ---------- Employees: one list for everybody; the role decides what each person can open ---------- */
 let personEdit = null;
-const people = () => [...db.admins.map(a => ({ ...a, job: a.title, admin: true })), ...db.employees.map(x => ({ id: x.id, name: x.name, phone: x.phone, job: x.role, admin: false, level: '' }))];
+const people = () => [...db.admins.map(a => ({ ...a, job: ROLE_LABEL[a.level] || a.level, admin: true })), ...db.employees.map(x => ({ id: x.id, name: x.name, phone: x.phone, job: x.role, admin: false, level: '' }))];
 function savePerson(d, id) {
-  const name = d.name.trim(), title = (d.title || '').replace(/\|/g, ' ').trim(), level = LEVELS.includes(d.level) ? d.level : '';
+  const name = d.name.trim(), level = ROLES.includes(d.level) ? d.level : '', title = DESIG[level] || '';
   const a0 = db.admins.find(x => x.id == id), e0 = db.employees.find(x => x.id == id), pid = (a0 || e0 || {}).id || Date.now();
   if (!name) return toast('Enter the name');
+  if (!isAdmin() && (level === 'Admin' || (a0 && a0.level === 'Admin'))) return toast('Only an Admin can give or change Admin access');
   if (!level) {
-    if (a0 && a0.sender) return toast('This person is the WhatsApp sender. Choose another sender first, or keep a sign-in access level.');
-    if (d.sender) return toast('To use this number for WhatsApp, choose a sign-in access (Staff, Owner or Admin)');
-    const row = { id: pid, name, role: title || 'Other', phone: (d.phone || '').trim() };
+    if (a0 && a0.sender) return toast('This person is the WhatsApp sender. Choose another sender first, or keep a sign-in role.');
+    if (d.sender) return toast('To use this number for WhatsApp, choose a sign-in role (anything except Helper)');
+    const row = { id: pid, name, role: (e0 && e0.role) || 'Helper', phone: (d.phone || '').trim() };
     if (a0) db.admins = db.admins.filter(x => x !== a0);
     if (e0) Object.assign(e0, row); else db.employees.push(row);
     personEdit = null; save(); render(); return toast('Saved');
   }
   const email = loginId(d.email), sigImg = d.sig || '', digits = (d.phone || '').replace(/\D/g, ''), phone = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits, pnid = (d.pnid || '').trim();
-  if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number (needed for sign-in access)');
+  if (!/^[6-9]\d{9}$/.test(phone)) return toast('Enter a valid 10-digit mobile number (needed for sign-in roles)');
   if (pnid && !/^\d{5,25}$/.test(pnid)) return toast('Phone number ID must contain digits only (it is not the mobile number or the token)');
-  if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another person with sign-in access already uses this number');
+  if (db.admins.some(a => a.phone === phone && a.id != id)) return toast('Another person with a sign-in role already uses this number');
   if (email && !okLogin(email)) return toast('Login ID: 3 to 30 letters, numbers, dot, dash or underscore (like staff1), or a full email');
   if (email && db.admins.some(a => (a.email || '').toLowerCase() === email && a.id != id)) return toast('Another person already uses this login ID');
   if (a0 && a0.phone !== phone && pnid && pnid === a0.pnid) return toast('You changed the mobile number. Enter its new Phone number ID, or leave that box empty.');
@@ -894,15 +912,14 @@ function savePerson(d, id) {
   if (makeSender) db.admins.forEach(x => x.sender = x === a); else a.sender = false;
   personEdit = null; save(); render(); toast('Saved');
 }
-const JOBS = ['Driver', 'Salesman', 'Sales Manager', 'Carpenter', 'Helper', 'Accountant', 'Manager', 'Owner', 'Other'];
 function vPeople() {
-  const a0 = db.admins.find(a => a.id === personEdit), e0 = a0 ? null : db.employees.find(x => x.id === personEdit), e = a0 || e0 || {}, lvl = a0 ? a0.level : '', job = a0 ? a0.title : (e0 ? e0.role : '');
+  const a0 = db.admins.find(a => a.id === personEdit), e0 = a0 ? null : db.employees.find(x => x.id === personEdit), e = a0 || e0 || {}, lvl = a0 ? a0.level : '';
   const rows = people();
   return `<div class="grid g2"><div class="card"><h3>${e.id ? 'Edit employee' : 'Add employee'}</h3><form data-form="savePerson" data-id="${e.id || ''}">
   <div class="f"><label>Name</label><input name="name" value="${esc(e.name)}" required></div>
   <div class="row"><div class="f"><label>Mobile number</label><input name="phone" inputmode="numeric" value="${esc(e.phone)}" placeholder="10-digit number"></div>
-  <div class="f"><label>Role / designation (also printed under the signature)</label><input name="title" list="jobs" value="${esc(job)}" placeholder="e.g. Driver, Sales Manager"><datalist id="jobs">${JOBS.map(j => `<option>${j}</option>`).join('')}</datalist></div></div>
-  <div class="f"><label>Sign-in access</label><select name="level" data-input="lvl"><option value="">No sign-in (worker / driver only)</option>${LEVELS.map(l => `<option ${lvl === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div class="f"><label>Role &amp; sign-in access</label><select name="level" data-input="lvl"><option value="">Helper / worker (no sign-in)</option>${ROLES.filter(r => r !== 'Admin' || isAdmin()).map(l => `<option value="${l}" ${lvl === l ? 'selected' : ''}>${ROLE_LABEL[l]}</option>`).join('')}</select></div></div>
+  <p class="hint" id="roleinfo">${ROLE_INFO[lvl] || ROLE_INFO['']}</p>
   <div id="signsec" style="${lvl ? '' : 'display:none'}">
   <div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(a0 && a0.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
   <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
@@ -910,13 +927,14 @@ function vPeople() {
   <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(a0 && a0.pnid)}"></div>
   <label class="chk"><input type="checkbox" name="sender" ${(a0 && a0.sender) || (!a0 && !db.admins.length) ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label></div>
   <button>${e.id ? 'Save changes' : 'Add employee'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelPerson">Cancel</button>' : ''}</form></div>
-  <div class="card"><h3>Employees (${rows.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (give someone sign-in access and tick "Use this number for WhatsApp")'}</p>
+  <div class="card"><h3>Employees (${rows.length})</h3><p>Current WhatsApp number: <b>${SHOP.owner || 'Not set'}</b>${sender() ? ' — ' + esc(sender().name) : ' (give someone a sign-in role and tick "Use this number for WhatsApp")'}</p>
   <div class="scroll"><table><tr><th>Name</th><th>Mobile</th><th>Sign-in</th><th></th></tr>
-  ${rows.map(p => `<tr><td><b>${esc(p.name)}</b>${p.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(p.job || '')}</small></td><td>${esc(p.phone)}</td><td>${p.admin ? tag(p.level, 'gold') + '<br><small class="mut">' + (p.email ? esc(showId(p.email)) : 'No login ID') + '</small>' + (p.sig ? `<br><img class="sigth" src="${p.sig}" alt="Signature">` : '') : '<small class="mut">No sign-in</small>'}</td>
+  ${rows.map(p => `<tr><td><b>${esc(p.name)}</b>${p.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(p.job || '')}</small></td><td>${esc(p.phone)}</td><td>${p.admin ? tag(ROLE_LABEL[p.level] || p.level, 'gold') + '<br><small class="mut">' + (p.email ? esc(showId(p.email)) : 'No login ID') + '</small>' + (p.sig ? `<br><img class="sigth" src="${p.sig}" alt="Signature">` : '') : '<small class="mut">No sign-in</small>'}</td>
   <td class="acts">${p.admin && !p.sender ? `<button class="sm" data-act="useSender" data-v="${p.id}">Use for WhatsApp</button> ` : ''}<button class="sm ghost" data-act="editPerson" data-v="${p.id}">Edit</button> <button class="sm ghost" data-act="delPerson" data-v="${p.id}" aria-label="Delete">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No employees yet</td></tr>'}</table></div>
-  <p class="hint">Sign-in access: <b>Staff</b> signs in and signs invoices. <b>Owner</b> can also give discounts. <b>Admin</b> can also create logins (User Logins screen). Their name, role and signature are printed on every invoice and statement they print, download or send.</p>
-  <p class="hint">Drivers are picked from here (Role = Driver) in Driver Route. Automatic WhatsApp sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account.</p></div></div>`;
+  <p class="hint">What each role can open: ${ROLES.map(r => `<b>${ROLE_LABEL[r]}</b> — ${ROLE_INFO[r]}`).join(' ')}</p>
+  <p class="hint">Their name, role and signature print on every invoice and statement they print, download or send. Automatic WhatsApp sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account.</p></div></div>`;
 }
+const vNone = () => `<div class="card"><h3>No access yet</h3><p>Your login (${esc(authEmail)}) is not linked to an employee profile, or its role has no screens. Ask the Admin to add you in Employees with this login ID and a role.</p></div>`;
 
 /* ---------- signature picture ---------- */
 function sigFromFile(file) {
@@ -1094,7 +1112,7 @@ document.addEventListener('input', e => {
     $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
   }
   if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
-  if (k === 'lvl') $('#signsec').style.display = e.target.value ? '' : 'none';
+  if (k === 'lvl') { $('#signsec').style.display = e.target.value ? '' : 'none'; $('#roleinfo').textContent = ROLE_INFO[e.target.value] || ROLE_INFO['']; }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
@@ -1114,6 +1132,7 @@ document.addEventListener('submit', e => {
   if (f === 'savePerson') return savePerson(d, id);
   if (f === 'saveDisc') return saveDisc(d, id);
   if (f === 'createLogin') return createLogin(d);
+  if (f === 'pay' && !can('pay')) return toast('Only an Accountant, Owner or Admin can record payments');
   if (f === 'pay') { db.bills.find(b => b.id === id).pays.push({ date: d.date, amt: +d.amt }); save(); closeModal(); render(); toast('Payment recorded'); }
   if (f === 'editBill') return saveBillEdit(d, id);
   if (f === 'createBill') {
@@ -1122,7 +1141,7 @@ document.addEventListener('submit', e => {
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
     const tot = items.reduce((a, i) => a + i.qty * i.price, 0), disc = kind === 'customer' && isOwner() ? newDisc(money(tot)) : 0;
     if (+d.dpct > 0 && +d.damt > 0) return toast('Enter either the discount % or the discount amount, not both');
-    const bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), money(tot - disc)), d.delivery);
+    const bid = addBill(d.party, d.date, items, can('pay') ? Math.min(Math.max(+d.paid || 0, 0), money(tot - disc)) : 0, d.delivery);
     if (disc > 0) { const nb = db.bills.find(x => x.id === bid); nb.disc = disc; nb.total = money(tot - disc); }
     save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: 'all' }; go('bills'); invoiceModal(bid);
   }
@@ -1146,8 +1165,8 @@ document.querySelectorAll('[data-bn]').forEach(el => { el.innerHTML = [...el.dat
 async function start() {
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   try { await load(); } catch (e) { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); $('#lerr').textContent = 'Could not load data: ' + e.message; return; }
-  render();
-  if (location.hash.startsWith('#statement/') && P(location.hash.split('/')[1])) statementModal(location.hash.split('/')[1]);
+  page = HOME[roleNow()] || 'none'; render();
+  if (can('customers') && location.hash.startsWith('#statement/') && P(location.hash.split('/')[1])) statementModal(location.hash.split('/')[1]);
 }
 $('#lform').onsubmit = async e => {
   e.preventDefault(); $('#lerr').textContent = '';
