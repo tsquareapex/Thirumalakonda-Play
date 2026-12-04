@@ -731,44 +731,48 @@ function statementModal(id) {
 /* ---------- Returns ---------- */
 /* returnable lines for a customer: only DELIVERED bills; remaining = billed qty - already returned */
 let retCache = [];
-function returnLines(pid) {
+function returnLines(pid, bid) {
   retCache = [];
-  db.bills.filter(b => b.partyId === pid && b.delivery === 'Delivered').forEach(b => b.items.forEach(i => {
+  db.bills.filter(b => b.partyId === pid && b.delivery === 'Delivered' && b.id === bid).forEach(b => b.items.forEach(i => {
     const key = i.code + ' ' + i.desc;
     const done = db.returns.filter(r => r.billId === b.id && r.item === key).reduce((t, r) => t + r.qty, 0);
     retCache.push({ b: b.id, date: b.date, key, qty: i.qty, done, rem: Math.max(i.qty - done, 0), price: i.price });
   }));
   return retCache;
 }
-function retTable(pid) {
-  if (!pid) return '<p class="mut">Select a customer to see the items delivered to them.</p>';
-  const lines = returnLines(pid), pend = db.bills.filter(b => b.partyId === pid && b.delivery !== 'Delivered').length;
-  const rows = lines.map((l, n) => l.rem > 0 ? `<tr><td>${l.b}<br><small class="mut">${fmtD(l.date)}</small></td><td>${esc(l.key)}</td><td class="r">${l.qty}</td><td class="r">${l.done}</td><td class="r"><b>${l.rem}</b></td>
+const retBills = pid => db.bills.filter(b => b.partyId === pid && b.delivery === 'Delivered');
+function retTable(pid, bid) {
+  if (!pid) return '<p class="mut">Select a customer, then the invoice the goods came from.</p>';
+  if (!bid) return retBills(pid).length ? '<p class="mut">Now select the invoice. Its items will appear here for you to choose what is returned.</p>' : '<p class="mut">No delivered invoices for this customer yet. Items can be returned only after delivery.</p>';
+  const lines = returnLines(pid, bid), pend = db.bills.filter(b => b.partyId === pid && b.delivery !== 'Delivered').length;
+  const rows = lines.map((l, n) => l.rem > 0 ? `<tr><td>${esc(l.key)}</td><td class="r">${l.qty}</td><td class="r">${l.done}</td><td class="r"><b>${l.rem}</b></td>
     <td class="r">${inr(l.price)}</td><td><input type="number" class="rq" data-input="retQty" data-i="${n}" min="0" max="${l.rem}" step="any" value="0" style="width:90px"></td><td class="r" id="rc${n}">₹0</td></tr>` : '').join('');
-  return (rows ? `<div class="scroll"><table><tr><th>Bill</th><th>Item</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Can return</th><th class="r">Price</th><th>Return qty</th><th class="r">Credit</th></tr>${rows}</table></div>
+  return (rows ? `<div class="scroll"><table><tr><th>Item</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Can return</th><th class="r">Price</th><th>Return qty</th><th class="r">Credit</th></tr>${rows}</table></div>
     <p style="font-size:18px">Total credit: <b class="gd" id="retTotal">₹0</b> <span class="hint">· You cannot return more than the delivered quantity.</span></p><button>Save return(s) &amp; deduct from balance</button>`
-    : '<p class="mut">No returnable items — nothing delivered yet, or everything delivered has already been returned.</p>')
+    : '<p class="mut">Everything on this invoice has already been returned.</p>')
     + (pend ? `<p class="hint">${pend} bill(s) for this customer are not marked Delivered yet; items can be returned only after delivery.</p>` : '');
 }
-let retSel = ''; // customer chosen on the Returns page; filters both the item list and the register
+let retSel = '', retBill = ''; // customer chosen on the Returns page; filters both the item list and the register
 /* status filter for the register; a delayed return is also still pending pickup */
 const RET_STATUS = [['all', 'All', () => true], ['pending', 'Pending Pickup', r => r.status === 'Pending Pickup'], ['delayed', 'Delayed', r => retDelayed(r)], ['picked', 'Picked', r => r.status === 'Picked']];
 let retStatus = 'all';
 function retRegister(pid) {
-  const mine = db.returns.filter(r => !pid || r.partyId === pid), chosen = RET_STATUS.find(x => x[0] === retStatus);
+  const mine = db.returns.filter(r => (!pid || r.partyId === pid) && (!retBill || r.billId === retBill)), chosen = RET_STATUS.find(x => x[0] === retStatus);
   const list = mine.filter(chosen[2]).reverse();
-  return `<h3>Return register — ${pid ? esc(P(pid)?.name) : 'all customers'} (${list.length})</h3>
-   <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${RET_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === retStatus ? '' : 'ghost'}" aria-pressed="${k === retStatus}" data-act="retStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div><table><tr><th>ID</th><th>Customer</th><th>Item</th><th class="r">Credit</th><th>Status</th><th></th></tr>
+  return `<h3>Return register — ${pid ? esc(P(pid)?.name) : 'all customers'}${retBill ? ' · ' + retBill : ''} (${list.length})</h3>
+   <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${RET_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === retStatus ? '' : 'ghost'}" aria-pressed="${k === retStatus}" data-act="retStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div><table><tr><th>ID</th><th>Customer</th><th>Invoice</th><th>Item</th><th class="r">Credit</th><th>Status</th><th></th></tr>
    ${list.map(r => `<tr class="${retDelayed(r) ? 'overdue' : ''}"><td>${r.id}<br><small class="mut">${fmtD(r.date)}</small></td><td>${esc(P(r.partyId)?.name)}<br><small class="mut">${esc(P(r.partyId)?.city)}</small></td>
-   <td>${esc(r.item)} ×${r.qty}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
-   <td>${r.status === 'Pending Pickup' ? `<button class="sm" data-act="picked" data-v="${r.id}">Picked ✓</button>` : ''}</td></tr>`).join('') || `<tr><td colspan=6 class="mut">${retStatus !== 'all' ? 'No ' + chosen[1].toLowerCase() + ' returns' : pid ? 'No returns for this customer' : 'No returns'}${pid && retStatus !== 'all' ? ' for this customer' : ''}</td></tr>`}</table>`;
+   <td>${r.billId || '—'}</td><td>${esc(r.item)} ×${r.qty}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
+   <td>${r.status === 'Pending Pickup' ? `<button class="sm" data-act="picked" data-v="${r.id}">Picked ✓</button>` : ''}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${retStatus !== 'all' ? 'No ' + chosen[1].toLowerCase() + ' returns' : pid ? 'No returns for this customer' : 'No returns'}${pid && retStatus !== 'all' ? ' for this customer' : ''}</td></tr>`}</table>`;
 }
+const retBillOpts = pid => '<option value="">' + (pid ? '— select invoice —' : '— select customer first —') + '</option>' + (pid ? retBills(pid).map(b => `<option value="${b.id}" ${b.id === retBill ? 'selected' : ''}>${b.id} · ${fmtD(b.date)} · ${inr(b.total)}</option>`).join('') : '');
 function vReturns() {
   const cs = db.parties.filter(p => p.type === 'customer');
   if (roleNow() === 'Driver') return `<div class="grid"><div class="card scroll" id="retRegister">${retRegister('')}</div></div>`;
   return `<div class="grid"><div class="card"><h3>Record material returned by customer (add several items at once)</h3><form data-form="createReturn">
    <div class="f" style="max-width:420px"><label>Customer</label><select name="party" data-input="retParty" required><option value="">— select —</option>${cs.map(c => `<option value="${c.id}" ${c.id === retSel ? 'selected' : ''}>${esc(c.name)} (${c.id})</option>`).join('')}</select></div>
-   <div id="retLines">${retTable(retSel)}</div></form></div>
+   <div class="f" style="max-width:420px"><label>Invoice</label><select name="bill" id="retbill" data-input="retBill" required>${retBillOpts(retSel)}</select></div>
+   <div id="retLines">${retTable(retSel, retBill)}</div></form></div>
    <div class="card scroll" id="retRegister">${retRegister(retSel)}</div></div>`;
 }
 
@@ -1211,7 +1215,8 @@ document.addEventListener('input', e => {
   if (k === 'sigtxt') document.querySelectorAll('.sigtxt').forEach(sp => sp.textContent = e.target.value || 'Your name');
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
-  if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
+  if (k === 'retBill') { retBill = e.target.value; $('#retLines').innerHTML = retTable(retSel, retBill); $('#retRegister').innerHTML = retRegister(retSel); }
+  if (k === 'retParty') { retSel = e.target.value; retBill = ''; $('#retbill').innerHTML = retBillOpts(retSel); $('#retLines').innerHTML = retTable(retSel, retBill); $('#retRegister').innerHTML = retRegister(retSel); }
   if (k === 'retQty') {
     const l = retCache[+e.target.dataset.i]; let v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) v = 0;
@@ -1242,7 +1247,8 @@ document.addEventListener('submit', e => {
     save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: (() => { const nb = db.bills.find(x => x.id === bid); return nb ? statusOf(nb) : 'pending'; })() }; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
-    const lines = returnLines(d.party), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
+    if (!d.bill) return toast('Select the invoice first');
+    const lines = returnLines(d.party, d.bill), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
     if (!picks.length) return toast('Enter a return quantity for at least one item');
     const bad = picks.find(x => x.q > x.l.rem); if (bad) return toast(`Cannot return ${bad.q} of ${bad.l.key} — only ${bad.l.rem} left to return`);
     picks.forEach(({ l, q }) => db.returns.push({ id: 'RET-' + String(db.nextRet++).padStart(4, '0'), partyId: d.party, billId: l.b, date: today(), item: l.key, qty: q, amount: q * l.price, status: 'Pending Pickup', driver: '' }));
