@@ -257,3 +257,14 @@ table.pd-t{width:100%;border-collapse:collapse;margin:6px 0 10px}
 .nopay [data-act=pay]{display:none!important}
 .nopay .f:has([name=paid]),.nopay .f:has([name^=pay]){display:none}
 .isdriver #retRegister tr>*:nth-child(4){display:none}
+
+/* driver route: big, simple cards */
+.townbox{margin:14px 0 18px}.townbox>b{font-size:19px;display:block;margin-bottom:8px}
+.stop{border:2px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:12px;background:#fff}
+.stop.give{border-left:8px solid #1e9a68}.stop.take{border-left:8px solid #e0861a}
+.stophead{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.stopname{font-size:21px;font-weight:700;margin:6px 0 2px}.stopaddr{font-size:16px;color:#46506a;margin-bottom:8px}
+.stoplist{font-size:17px}.stoplist ul{margin:4px 0 12px;padding-left:22px}.stoplist li{padding:2px 0}
+.stopbtns{display:flex;flex-wrap:wrap;gap:10px}
+.stopbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:52px;padding:0 22px;border-radius:14px;font-size:17px;font-weight:700;text-decoration:none;border:2px solid var(--line);background:#fff;color:#1c3560;cursor:pointer}
+.stopbtn.done{flex:1 1 100%;background:#1e9a68;border-color:#1e9a68;color:#fff;font-size:20px;min-height:60px}

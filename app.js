@@ -784,8 +784,8 @@ const chosenDriver = () => drivers().find(e => String(e.id) === routeDriver) || 
 function routeStops() {
   const stops = {};
   const add = (city, o) => (stops[city] = stops[city] || []).push(o);
-  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
-  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
+  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), items: b.items.map(i => i.qty + ' × ' + i.desc), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
+  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), items: [`${r.qty} × ${r.item}`], t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
   return { stops, cities: Object.keys(stops).sort() };
 }
 function routePdf(driver) {
@@ -804,12 +804,22 @@ function sendRoute() {
   const text = `Dear ${d.name}, your ${SHOP.name} route list for ${fmtD(today())} is attached: ${n} stop(s) in ${cities.join(', ')}.`;
   return sendWhatsApp(routePdf(d), routeFile(d), text, { id: 'DRV-' + d.id, name: d.name, phone: d.phone }, 'route');
 }
+function stopCard(s) {
+  const del = s.k === 'Deliver', ph = String(s.p.phone || '').replace(/\D/g, ''), map = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([s.p.address, s.p.city].filter(Boolean).join(', '));
+  const lines = (s.items || []).map(t => `<li>${esc(t)}</li>`).join('');
+  return `<div class="stop ${del ? 'give' : 'take'}"><div class="stophead">${tag(del ? 'DELIVER' : 'PICK UP', del ? 'green' : 'gold')} ${s.late ? tag('LATE', 'red') : ''}<small class="mut">${esc(s.id)}</small></div>
+  <div class="stopname">${esc(s.p.name)}</div>
+  <div class="stopaddr">${esc(s.p.address || '')}${s.p.address && s.p.city ? ', ' : ''}${esc(s.p.city || '')}</div>
+  <div class="stoplist"><b>${del ? 'Give these:' : 'Take back these:'}</b><ul>${lines}</ul></div>
+  <div class="stopbtns">${ph ? `<a class="stopbtn call" href="tel:${ph}">&#128222; Call</a>` : ''}<a class="stopbtn map" href="${map}" target="_blank" rel="noopener">&#128205; Map</a>
+  <button class="stopbtn done" data-act="${del ? 'stopDeliver' : 'stopPick'}" data-v="${esc(s.id)}" data-n="${esc(s.p.name)}">&#10003; ${del ? 'DELIVERED' : 'PICKED UP'}</button></div></div>`;
+}
 function vRoute() {
-  const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver();
+  const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver(), all = cities.flatMap(c => stops[c]);
   const text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
-  return `<div class="card"><h3>Today's route — grouped by town so the driver covers each area in one trip</h3>
-  ${cities.map(c => `<div class="card" style="margin-bottom:10px"><b class="gd">${ic('route')}${esc(c)}</b> <span class="mut">(${stops[c].length} stop${stops[c].length > 1 ? 's' : ''})</span>
-   ${stops[c].map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${tag(s.k, s.k === 'Deliver' ? 'green' : 'gold')} <b>${esc(s.p.name)}</b> · ${esc(s.p.phone)} · ${esc(s.p.address)}<br><span class="mut">${esc(s.t)}</span> ${s.late ? tag('DELAYED', 'red') : ''}<div style="margin-top:6px">${s.k === 'Deliver' ? `<button class="sm" data-act="deliver" data-v="${esc(s.id)}">Delivered ✓</button>` : `<button class="sm" data-act="picked" data-v="${esc(s.id)}">Picked ✓</button>`}</div></div>`).join('')}</div>`).join('') || '<p class="mut">No pending deliveries or pickups</p>'}
+  return `<div class="card"><h3>${roleNow() === 'Driver' ? 'My work' : "Today's route"}: <span class="gd">${all.filter(s => s.k === 'Deliver').length} to deliver</span> · <span class="gd">${all.filter(s => s.k !== 'Deliver').length} to pick up</span></h3>
+  <p class="hint" style="margin-top:0">Work town by town. After you give the goods, press the green <b>DELIVERED</b> button. The work then goes away from this list.</p>
+  ${cities.map(c => `<div class="townbox"><b class="gd">${ic('route')}${esc(c)}</b> <span class="mut">(${stops[c].length})</span>${stops[c].map(stopCard).join('')}</div>`).join('') || '<p class="mut" style="font-size:18px">&#10003; All done. No work left.</p>'}
   ${roleNow() === 'Driver' ? '' : `<h3>Send to driver</h3>
   ${list.length ? `<div class="f" style="max-width:420px"><label>Driver</label><select data-input="driver"><option value="">— select driver —</option>${list.map(e => `<option value="${e.id}" ${d && d.id === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.phone || 'no number')}</option>`).join('')}</select></div>`
     : '<p class="red">No drivers yet. Add an employee with the role Driver and a mobile number.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees</button></p>'}
@@ -1179,6 +1189,8 @@ const ACT = {
   newParty: v => modal(partyForm(v)), editParty: v => modal(partyForm(P(v).type, P(v))),
   invoice: invoiceModal, pay: payModal, statement: statementModal,
   deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
+  stopDeliver: (v, el) => { if (!confirm('Delivered to ' + el.dataset.n + '?\n\nPress OK only after you gave the goods.')) return; ACT.deliver(v); },
+  stopPick: (v, el) => { if (!confirm('Picked up from ' + el.dataset.n + '?')) return; ACT.picked(v); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
   sigPad: sigPadModal, sigUse,
   sigTab: v => { sigTabNow = v; $('#sigdraw').style.display = v === 'draw' ? '' : 'none'; $('#sigtype').style.display = v === 'type' ? '' : 'none'; $('#sigtab-draw').classList.toggle('ghost', v !== 'draw'); $('#sigtab-type').classList.toggle('ghost', v !== 'type'); },
