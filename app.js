@@ -44,7 +44,7 @@ const sig = (row, b) => JSON.stringify([row, b && [b.items, b.pays]]);
 const rowsOf = () => {
   const r = {};
   db.parties.forEach(p => r['parties:' + p.id] = ['parties', { id: p.id, type: p.type, name: p.name, phone: p.phone, email: p.email, address: p.address, city: p.city, state: p.state, tolerance_days: p.tol, created_at: p.created }]);
-  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery + (b.disc > 0 ? '|' + b.disc : '') }, b]);
+  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery + (b.disc > 0 || doneIdx(b) ? '|' + (b.disc || 0) : '') + (doneIdx(b) ? '|' + doneIdx(b) : '') }, b]);
   db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status }]);
   db.employees.forEach(e => r['employees:' + e.id] = ['employees', { id: e.id, name: e.name, role: e.role, phone: e.phone }]);
   db.admins.forEach(a => r['employees:' + a.id] = ['employees', { id: a.id, name: a.name, role: adminRole(a), phone: a.phone }]);
@@ -74,7 +74,7 @@ async function load() {
   db = blank();
   db.parties = ps.map(p => ({ id: p.id, type: p.type, name: p.name, phone: p.phone || '', email: p.email || '', address: p.address || '', city: p.city || '', state: p.state, tol: p.tolerance_days, created: (p.created_at || '').slice(0, 10) }));
   db.bills = bs.map(b => ({ id: b.id, partyId: b.party_id, date: b.bill_date, total: +b.total, delivery: String(b.delivery || 'Pending').split('|')[0], disc: +String(b.delivery || '').split('|')[1] || 0,
-    items: it.filter(i => i.bill_id === b.id).map(i => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price })),
+    items: it.filter(i => i.bill_id === b.id).map((i, n) => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price, done: String(b.delivery || '').split('|')[0] === 'Delivered' || (String(b.delivery || '').split('|')[2] || '').split(',').includes(String(n)) })),
     pays: py.filter(p => p.bill_id === b.id).map(p => ({ date: p.paid_on, amt: +p.amount })) }));
   db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, amount: +r.amount, date: r.returned_on, status: r.status, driver: '' }));
   db.employees = em.filter(e => !isAdminRow(e)).map(e => ({ id: e.id, name: e.name, role: e.role, phone: e.phone || '' }));
@@ -98,11 +98,16 @@ function addParty(o) {
   return id;
 }
 const BILL_SEQ = '#INV'; // row in code_seq holding the last invoice number used (town codes never start with #)
+/* which items are already delivered: saved as positions in the bill's delivery text, e.g. "Pending|0|1,3" */
+const doneIdx = b => b.delivery === 'Delivered' ? '' : b.items.map((i, n) => i.done ? n : -1).filter(n => n >= 0).join(',');
+const allDone = b => b.items.length > 0 && b.items.every(i => i.done);
+function setDelivered(b, on) { b.items.forEach(i => { i.done = on; }); b.delivery = on ? 'Delivered' : 'Pending'; }
 function addBill(partyId, date, items, paid, delivery) {
   const id = 'INV-' + String(db.nextBill++).padStart(4, '0');
   db.seq[BILL_SEQ] = db.nextBill - 1;
   const total = items.reduce((s, i) => s + i.qty * i.price, 0);
   db.bills.push({ id, partyId, date, items, total, disc: 0, pays: paid > 0 ? [{ date, amt: +paid }] : [], delivery: delivery || 'Pending' });
+  db.bills[db.bills.length - 1].items.forEach(i => { i.done = delivery === 'Delivered'; });
   return id;
 }
 
@@ -137,6 +142,8 @@ const NAV = [['dash', 'Customer Dashboard'], ['sdash', 'Supplier Dashboard'], ['
   ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
 const go = p => { if (!can(p)) p = HOME[roleNow()] || 'none'; page = p; $('#side').classList.remove('open'); render(); };
+let snackT = null;
+function snack(t, undo) { const e = $('#snack'); e.innerHTML = '<span></span><button type="button">UNDO</button>'; e.firstChild.textContent = t; e.lastChild.onclick = () => { clearTimeout(snackT); e.classList.remove('show'); undo(); }; e.classList.add('show'); clearTimeout(snackT); snackT = setTimeout(() => e.classList.remove('show'), 7000); }
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
 function modal(html) { $('#mbody').innerHTML = html; $('#modal').classList.remove('hidden'); }
 const closeModal = () => $('#modal').classList.add('hidden');
@@ -441,12 +448,13 @@ function saveBillEdit(d, id) {
     const done = rets.filter(r => r.item === key).reduce((t, r) => t + r.qty, 0), old = b.items.find(i => keyOf(i) === key), now = items.filter(i => keyOf(i) === key);
     if (now.reduce((t, i) => t + i.qty, 0) < done || (old && now.some(i => i.price !== old.price))) return toast(`${done} of "${key.trim()}" was returned. Keep its name and price, with quantity ${done} or more.`);
   }
-  if (rets.length && d.delivery !== 'Delivered') return toast('A bill with returns must stay Delivered');
+  if (rets.length && d.delivery !== 'Delivered' && b.delivery === 'Delivered') return toast('A bill with returns must stay Delivered');
   const pays = b.pays.map((x, n) => ({ date: x.date, amt: can('pay') ? (+d['pay' + n] || 0) : x.amt }));
   if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
   const gross = money(items.reduce((t, i) => t + i.qty * i.price, 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
   if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
-  Object.assign(b, { date: d.date || b.date, delivery: d.delivery, items, total, disc, pays: pays.filter(x => x.amt > 0) });
+  items.forEach((it, n) => { const o = b.items[n]; it.done = d.delivery === 'Delivered' ? true : b.delivery === 'Delivered' ? false : !!(o && keyOf(o) === keyOf(it) && o.done); });
+  Object.assign(b, { date: d.date || b.date, delivery: items.length && items.every(i => i.done) ? 'Delivered' : 'Pending', items, total, disc, pays: pays.filter(x => x.amt > 0) });
   save(); render(); invoiceModal(id); toast(id + ' updated');
 }
 const deletingBills = new Set();
@@ -491,7 +499,7 @@ function vBills() {
   <div class="billtabs stagetabs">${[['pending', sup ? '1. Receiving' : '1. Delivery'], ['unpaid', '2. Payment'], ['paid', '3. Paid']].map(([k, l]) => `<button type="button" class="${k === view.status ? '' : 'ghost'}" aria-pressed="${k === view.status}" data-act="stageTab" data-v="${k}">${l} (${count(k)})</button>`).join('')}</div>
   <table class="bills"><tr><th>Bill</th><th>Date</th><th>${sup ? 'Supplier' : 'Customer'}</th><th class="r">Total</th>${sup ? '' : '<th class="r">Return deducted</th>'}<th class="r">Paid</th><th class="r">Due</th><th>Status</th><th></th></tr>
   ${bs.map(b => { const [label, colour] = names[statusOf(b)]; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td class="nw">${b.id}</td><td class="nw">${fmtD(b.date)}</td><td>${esc(P(b.partyId).name)}</td>
-  <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${tag(label, colour)}</td>
+  <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${tag(label, colour)}${statusOf(b) === 'pending' && b.items.some(i => i.done) ? `<br><small class="mut">${b.items.filter(i => i.done).length} of ${b.items.length} items delivered</small>` : ''}</td>
   <td class="acts">${dueOf(b) > 0 && b.delivery === 'Delivered' ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b, view.status !== 'paid', view.status === 'unpaid')}
   ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${'Nothing here: no ' + who + ' bills in "' + ({ pending: sup ? 'Receiving' : 'Delivery', unpaid: 'Payment', paid: 'Paid' })[view.status] + '"' + (view.party ? ' for this ' + who : '')}</td></tr>`}</table></div>`;
 }
@@ -733,14 +741,14 @@ function statementModal(id) {
 let retCache = [];
 function returnLines(pid, bid) {
   retCache = [];
-  db.bills.filter(b => b.partyId === pid && b.delivery === 'Delivered' && b.id === bid).forEach(b => b.items.forEach(i => {
+  db.bills.filter(b => b.partyId === pid && b.id === bid).forEach(b => b.items.filter(i => i.done).forEach(i => {
     const key = i.code + ' ' + i.desc;
     const done = db.returns.filter(r => r.billId === b.id && r.item === key).reduce((t, r) => t + r.qty, 0);
     retCache.push({ b: b.id, date: b.date, key, qty: i.qty, done, rem: Math.max(i.qty - done, 0), price: i.price });
   }));
   return retCache;
 }
-const retBills = pid => db.bills.filter(b => b.partyId === pid && b.delivery === 'Delivered');
+const retBills = pid => db.bills.filter(b => b.partyId === pid && b.items.some(i => i.done));
 function retTable(pid, bid) {
   if (!pid) return '<p class="mut">Select a customer, then the invoice the goods came from.</p>';
   if (!bid) return retBills(pid).length ? '<p class="mut">Now select the invoice. Its items will appear here for you to choose what is returned.</p>' : '<p class="mut">No delivered invoices for this customer yet. Items can be returned only after delivery.</p>';
@@ -784,7 +792,7 @@ const chosenDriver = () => drivers().find(e => String(e.id) === routeDriver) || 
 function routeStops() {
   const stops = {};
   const add = (city, o) => (stops[city] = stops[city] || []).push(o);
-  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), items: b.items.map(i => i.qty + ' × ' + i.desc), t: `Bill ${b.id} (${b.items.map(i => i.qty + '× ' + i.desc).join(', ')})` }));
+  db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => { const left = b.items.map((i, n) => ({ n, i })).filter(x => !x.i.done); if (left.length) add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), rows: left.map(x => ({ n: x.n, text: x.i.qty + ' × ' + x.i.desc })), items: left.map(x => x.i.qty + ' × ' + x.i.desc), t: `Bill ${b.id} (${left.map(x => x.i.qty + '×' + x.i.desc).join(', ')})` }); });
   db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), items: [`${r.qty} × ${r.item}`], t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
   return { stops, cities: Object.keys(stops).sort() };
 }
@@ -804,22 +812,24 @@ function sendRoute() {
   const text = `Dear ${d.name}, your ${SHOP.name} route list for ${fmtD(today())} is attached: ${n} stop(s) in ${cities.join(', ')}.`;
   return sendWhatsApp(routePdf(d), routeFile(d), text, { id: 'DRV-' + d.id, name: d.name, phone: d.phone }, 'route');
 }
-function stopCard(s) {
-  const del = s.k === 'Deliver', ph = String(s.p.phone || '').replace(/\D/g, ''), map = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([s.p.address, s.p.city].filter(Boolean).join(', '));
-  const lines = (s.items || []).map(t => `<li>${esc(t)}</li>`).join('');
-  return `<div class="stop ${del ? 'give' : 'take'}"><div class="stophead">${tag(del ? 'DELIVER' : 'PICK UP', del ? 'green' : 'gold')} ${s.late ? tag('LATE', 'red') : ''}<small class="mut">${esc(s.id)}</small></div>
-  <div class="stopname">${esc(s.p.name)}</div>
-  <div class="stopaddr">${esc(s.p.address || '')}${s.p.address && s.p.city ? ', ' : ''}${esc(s.p.city || '')}</div>
-  <div class="stoplist"><b>${del ? 'Give these:' : 'Take back these:'}</b><ul>${lines}</ul></div>
-  <div class="stopbtns">${ph ? `<a class="stopbtn call" href="tel:${ph}">&#128222; Call</a>` : ''}<a class="stopbtn map" href="${map}" target="_blank" rel="noopener">&#128205; Map</a>
-  <button class="stopbtn done" data-act="${del ? 'stopDeliver' : 'stopPick'}" data-v="${esc(s.id)}" data-n="${esc(s.p.name)}">&#10003; ${del ? 'DELIVERED' : 'PICKED UP'}</button></div></div>`;
+function townHtml(c, list) {
+  const by = {}; list.forEach(s => (by[s.p.id] = by[s.p.id] || { p: s.p, del: [], ret: [] })[s.k === 'Deliver' ? 'del' : 'ret'].push(s));
+  return `<div class="townbox"><div class="townname">${ic('route')}${esc(c)}</div>${Object.values(by).map(g => {
+    const p = g.p, ph = String(p.phone || '').replace(/\D/g, ''), map = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([p.address, p.city].filter(Boolean).join(', '));
+    return `<div class="stop"><div class="stophead"><div><div class="stopname">${esc(p.name)}</div><div class="stopaddr">${esc(p.address || '')}${p.address && p.city ? ', ' : ''}${esc(p.city || '')}</div></div>
+    <div class="stoplinks">${ph ? `<a class="stoplink" href="tel:${ph}">Call</a>` : ''}<a class="stoplink" href="${map}" target="_blank" rel="noopener">Map</a></div></div>
+    ${g.del.map(s => { const b = db.bills.find(x => x.id === s.id), tot = b.items.length, got = b.items.filter(i => i.done).length;
+      return `<div class="inv"><div class="invhead"><b>Invoice ${esc(s.id)}</b><span class="mut">${got ? got + ' of ' + tot + ' delivered' : tot + ' item' + (tot > 1 ? 's' : '')}</span></div>
+      ${s.rows.map(x => `<div class="irow"><span class="itxt">${esc(x.text)}</span><button type="button" class="dbtn" data-act="itemDone" data-v="${esc(s.id)}:${x.n}">Delivered</button></div>`).join('')}</div>`; }).join('')}
+    ${g.ret.map(s => `<div class="inv take"><div class="invhead"><b>Take back</b><span class="mut">${esc(s.id)}${s.late ? ' · late' : ''}</span></div>
+      <div class="irow"><span class="itxt">${esc(s.items[0])}</span><button type="button" class="dbtn pick" data-act="retDone" data-v="${esc(s.id)}">Picked up</button></div></div>`).join('')}</div>`; }).join('')}</div>`;
 }
 function vRoute() {
   const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver(), all = cities.flatMap(c => stops[c]);
   const text = `🚚 ${SHOP.name} – Driver list ${fmtD(today())}\n` + cities.map(c => `\n📍 ${c}\n` + stops[c].map(s => ` • ${s.k}: ${s.p.name} ${s.p.phone} – ${s.t}`).join('\n')).join('');
-  return `<div class="card"><h3>${roleNow() === 'Driver' ? 'My work' : "Today's route"}: <span class="gd">${all.filter(s => s.k === 'Deliver').length} to deliver</span> · <span class="gd">${all.filter(s => s.k !== 'Deliver').length} to pick up</span></h3>
-  <p class="hint" style="margin-top:0">Work town by town. After you give the goods, press the green <b>DELIVERED</b> button. The work then goes away from this list.</p>
-  ${cities.map(c => `<div class="townbox"><b class="gd">${ic('route')}${esc(c)}</b> <span class="mut">(${stops[c].length})</span>${stops[c].map(stopCard).join('')}</div>`).join('') || '<p class="mut" style="font-size:18px">&#10003; All done. No work left.</p>'}
+  const nItems = all.filter(s => s.k === 'Deliver').reduce((t, s) => t + s.rows.length, 0);
+  return `<div class="card"><div class="routetop"><h3>${roleNow() === 'Driver' ? 'My work today' : "Today's route"}</h3><span class="rchip">${nItems} item${nItems === 1 ? '' : 's'} to deliver</span><span class="rchip pick">${all.filter(s => s.k !== 'Deliver').length} to pick up</span></div>
+  ${cities.map(c => townHtml(c, stops[c])).join('') || '<p class="mut" style="font-size:18px">All done. No work left.</p>'}
   ${roleNow() === 'Driver' ? '' : `<h3>Send to driver</h3>
   ${list.length ? `<div class="f" style="max-width:420px"><label>Driver</label><select data-input="driver"><option value="">— select driver —</option>${list.map(e => `<option value="${e.id}" ${d && d.id === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.phone || 'no number')}</option>`).join('')}</select></div>`
     : '<p class="red">No drivers yet. Add an employee with the role Driver and a mobile number.</p><p><button class="sm" data-act="go" data-v="staff">Open Employees</button></p>'}
@@ -1188,9 +1198,9 @@ const ACT = {
   pickPlace: (v, el) => { const f = el.closest('form'); f.querySelector('[name=city]').value = v; const st = el.dataset.s, sel = f.querySelector('select[name=state]'); if (sel && st && [...sel.options].some(o => o.value === st)) sel.value = st; $('#sug').innerHTML = ''; },
   newParty: v => modal(partyForm(v)), editParty: v => modal(partyForm(P(v).type, P(v))),
   invoice: invoiceModal, pay: payModal, statement: statementModal,
-  deliver: v => { db.bills.find(b => b.id === v).delivery = 'Delivered'; save(); render(); toast('Marked delivered'); },
-  stopDeliver: (v, el) => { if (!confirm('Delivered to ' + el.dataset.n + '?\n\nPress OK only after you gave the goods.')) return; ACT.deliver(v); },
-  stopPick: (v, el) => { if (!confirm('Picked up from ' + el.dataset.n + '?')) return; ACT.picked(v); },
+  deliver: v => { setDelivered(db.bills.find(b => b.id === v), true); save(); render(); toast('Marked delivered'); },
+  itemDone: v => { const [id, n] = v.split(':'), b = db.bills.find(x => x.id === id), it = b && b.items[+n]; if (!it) return; it.done = true; b.delivery = allDone(b) ? 'Delivered' : 'Pending'; save(); render(); snack(it.qty + ' × ' + it.desc + ' delivered', () => { it.done = false; b.delivery = 'Pending'; save(); render(); }); },
+  retDone: v => { const x = db.returns.find(q => q.id === v); if (!x) return; x.status = 'Picked'; save(); render(); snack(x.item + ' picked up', () => { x.status = 'Pending Pickup'; save(); render(); }); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
   sigPad: sigPadModal, sigUse,
   sigTab: v => { sigTabNow = v; $('#sigdraw').style.display = v === 'draw' ? '' : 'none'; $('#sigtype').style.display = v === 'type' ? '' : 'none'; $('#sigtab-draw').classList.toggle('ghost', v !== 'draw'); $('#sigtab-type').classList.toggle('ghost', v !== 'type'); },
