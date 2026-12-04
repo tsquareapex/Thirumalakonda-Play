@@ -45,7 +45,7 @@ const rowsOf = () => {
   const r = {};
   db.parties.forEach(p => r['parties:' + p.id] = ['parties', { id: p.id, type: p.type, name: p.name, phone: p.phone, email: p.email, address: p.address, city: p.city, state: p.state, tolerance_days: p.tol, created_at: p.created }]);
   db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery + (b.disc > 0 || doneIdx(b) ? '|' + (b.disc || 0) : '') + (doneIdx(b) ? '|' + doneIdx(b) : '') }, b]);
-  db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status }]);
+  db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status + (x.reqQty && x.reqQty !== x.qty ? '|' + x.reqQty : '') }]);
   db.employees.forEach(e => r['employees:' + e.id] = ['employees', { id: e.id, name: e.name, role: e.role, phone: e.phone }]);
   db.admins.forEach(a => r['employees:' + a.id] = ['employees', { id: a.id, name: a.name, role: adminRole(a), phone: a.phone }]);
   Object.entries(db.seq).forEach(([k, v]) => r['code_seq:' + k] = ['code_seq', { prefix: k, last: v }]);
@@ -76,7 +76,8 @@ async function load() {
   db.bills = bs.map(b => ({ id: b.id, partyId: b.party_id, date: b.bill_date, total: +b.total, delivery: String(b.delivery || 'Pending').split('|')[0], disc: +String(b.delivery || '').split('|')[1] || 0,
     items: it.filter(i => i.bill_id === b.id).map((i, n) => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price, ...doneOf(b.delivery, n, +i.qty) })),
     pays: py.filter(p => p.bill_id === b.id).map(p => ({ date: p.paid_on, amt: +p.amount })) }));
-  db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, amount: +r.amount, date: r.returned_on, status: r.status, driver: '' }));
+  db.bills.forEach(b => { if (b.items.some(i => i.done && i.dq !== i.qty)) recalcTotal(b); });
+  db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, reqQty: +String(r.status || '').split('|')[1] || +r.qty, amount: +r.amount, date: r.returned_on, status: String(r.status || '').split('|')[0], driver: '' }));
   db.employees = em.filter(e => !isAdminRow(e)).map(e => ({ id: e.id, name: e.name, role: e.role, phone: e.phone || '' }));
   db.admins = em.filter(isAdminRow).map(toAdmin);
   sq.forEach(s => db.seq[s.prefix] = s.last);
@@ -106,7 +107,7 @@ function doneOf(text, n, qty) { const parts = String(text || '').split('|'), all
   if (!all && hit === undefined) return { done: false, dq: 0 }; const q = hit && hit.includes(':') ? +hit.split(':')[1] : qty; return { done: true, dq: q }; }
 const qtyTotals = b => ({ ord: b.items.reduce((t, i) => t + i.qty, 0), got: b.items.reduce((t, i) => t + dqOf(i), 0) });
 const allDone = b => b.items.length > 0 && b.items.every(i => i.done);
-function setDelivered(b, on) { b.items.forEach(i => { i.done = on; i.dq = on ? i.qty : 0; }); b.delivery = on ? 'Delivered' : 'Pending'; }
+function setDelivered(b, on) { b.items.forEach(i => { i.done = on; i.dq = on ? i.qty : 0; }); b.delivery = on ? 'Delivered' : 'Pending'; recalcTotal(b); }
 function addBill(partyId, date, items, paid, delivery) {
   const id = 'INV-' + String(db.nextBill++).padStart(4, '0');
   db.seq[BILL_SEQ] = db.nextBill - 1;
@@ -119,7 +120,11 @@ function addBill(partyId, date, items, paid, delivery) {
 /* ---------- ledger helpers ---------- */
 const P = id => db.parties.find(p => p.id === id);
 /* discount: b.total is always the amount after discount, so dues and statements stay right */
-const grossOf = b => money(b.items.reduce((s, i) => s + i.qty * i.price, 0));
+/* what is billed: the delivered quantity once an item is delivered, the ordered quantity while it is still to be delivered */
+const effQ = i => i.done ? dqOf(i) : i.qty, lineAmt = i => effQ(i) * i.price;
+const grossOf = b => money(b.items.reduce((s, i) => s + lineAmt(i), 0));
+/* bill total follows deliveries: call after any change to what has been delivered */
+function recalcTotal(b) { const g = grossOf(b); b.disc = Math.min(b.disc || 0, g); b.total = money(g - b.disc); }
 const discOf = b => Math.min(b.disc || 0, grossOf(b));
 const isOwner = () => can('discount');
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
@@ -456,9 +461,9 @@ function saveBillEdit(d, id) {
   if (rets.length && d.delivery !== 'Delivered' && b.delivery === 'Delivered') return toast('A bill with returns must stay Delivered');
   const pays = b.pays.map((x, n) => ({ date: x.date, amt: can('pay') ? (+d['pay' + n] || 0) : x.amt }));
   if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
-  const gross = money(items.reduce((t, i) => t + i.qty * i.price, 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
-  if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
   items.forEach((it, n) => { const o = b.items[n], same = !!(o && keyOf(o) === keyOf(it) && o.done); it.done = d.delivery === 'Delivered' ? true : b.delivery === 'Delivered' ? false : same; it.dq = !it.done ? 0 : same ? Math.min(dqOf(o), it.qty) : it.qty; });
+  const gross = money(items.reduce((t, i) => t + lineAmt(i), 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
+  if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
   Object.assign(b, { date: d.date || b.date, delivery: items.length && items.every(i => i.done) ? 'Delivered' : 'Pending', items, total, disc, pays: pays.filter(x => x.amt > 0) });
   save(); render(); invoiceModal(id); toast(id + ' updated');
 }
@@ -534,7 +539,7 @@ function invoiceDoc(b) {
   return `<div class="pdoc">${docHead(sup ? 'PURCHASE BILL' : 'TAX INVOICE', `<div>Bill No: <b>${b.id}</b></div><div>Date: ${fmtD(b.date)}</div>`)}<div class="pd-body">
   <div class="pd-info">${partyBlock(p, sup ? 'Supplier' : 'Billed to')}${repBlock(sup ? 'Prepared by' : 'Sales representative')}</div>
   <table class="pd-t"><thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="r">Ordered</th><th class="r">${sup ? 'Received' : 'Delivered'}</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>
-  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r ${dqOf(i) < i.qty ? 'short' : ''}">${dqOf(i)}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(i.qty * i.price)}</td></tr>`).join('')}</tbody></table>
+  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r ${dqOf(i) < i.qty ? 'short' : ''}">${dqOf(i)}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(lineAmt(i))}</td></tr>`).join('')}</tbody></table>
   <div class="pd-bottom"><div class="pd-words"><small>Amount in words</small><b>${inWords(b.total)} Rupees Only</b></div>
   <div class="pd-tots">${discOf(b) > 0 ? row('Subtotal', inr(grossOf(b))) + row(`Discount (${money(discOf(b) / grossOf(b) * 100)}%)`, '- ' + inr(discOf(b))) : ''}${row('Total', inr(b.total))}${retOf(b) > 0 ? row('Less: returns', inr(retOf(b))) : ''}${row('Paid', inr(paidOf(b)))}${creditOf(b) > 0 ? row('Credit to adjust', inr(creditOf(b))) : ''}${row('Balance due', inr(dueOf(b)), 'pd-big')}</div></div>
   <p class="pd-note">Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy.</p>
@@ -543,7 +548,7 @@ function invoiceDoc(b) {
 function statementData(id) {
   const p = P(id), l = ledger(id);
   const ev = [...l.bills.map(b => ({ d: b.date, o: 0, t: 'Bill ' + b.id + ' · Ordered ' + qtyTotals(b).ord + ' · ' + (P(id).type === 'vendor' ? 'Received ' : 'Delivered ') + qtyTotals(b).got, a: b.total, c: 0 })), ...l.bills.flatMap(b => b.pays.map(x => ({ d: x.date, o: 1, t: 'Payment for ' + b.id, a: 0, c: x.amt }))),
-    ...l.rets.map(r => ({ d: r.date, o: 2, t: 'Return ' + r.id + ' - ' + r.item, a: 0, c: r.amount }))].sort((x, y) => x.d.localeCompare(y.d) || x.o - y.o);
+    ...l.rets.map(r => ({ d: r.date, o: 2, t: 'Return ' + r.id + ' - ' + r.item + ' · ' + (r.status === 'Picked' ? (r.reqQty !== r.qty ? 'Asked ' + r.reqQty + ' · ' : '') + 'Picked ' + r.qty : 'Qty ' + r.qty + ' (pickup pending)'), a: 0, c: r.amount }))].sort((x, y) => x.d.localeCompare(y.d) || x.o - y.o);
   let bal = 0; const rows = ev.map(e => { bal += e.a - e.c; return [fmtD(e.d), e.t, e.a || '', e.c || '', bal]; });
   return { p, l, rows, head: ['Date', 'Details', p.type === 'vendor' ? 'Purchase' : 'Sale (+)', 'Paid / Return (-)', 'Balance'] };
 }
@@ -612,7 +617,7 @@ function invoicePdf(b) {
   const p = P(b.partyId), sup = p.type === 'vendor', m = me();
   const { doc, y } = pdfBase(sup ? 'PURCHASE BILL' : 'TAX INVOICE', [(sup ? 'Supplier: ' : 'Billed to: ') + p.name + ' (' + p.id + ')', `${p.address} ${p.city}, ${p.state}`, 'Phone: ' + (p.phone || '-')],
     ['Bill No: ' + b.id, 'Date: ' + fmtD(b.date), ...(m ? [(sup ? 'Prepared by: ' : 'Sales rep: ') + m.name] : [])]);
-  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Ordered', P(b.partyId).type === 'vendor' ? 'Received' : 'Delivered', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, dqOf(i), rs(i.price), rs(i.qty * i.price)]), null, [3, 4, 5, 6]);
+  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Ordered', P(b.partyId).type === 'vendor' ? 'Received' : 'Delivered', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, dqOf(i), rs(i.price), rs(lineAmt(i))]), null, [3, 4, 5, 6]);
   if (e > 640) { doc.addPage(); e = 40; }
   const rows = discOf(b) > 0 ? [['Subtotal', rs(grossOf(b))], ['Discount (' + money(discOf(b) / grossOf(b) * 100) + '%)', '- ' + rs(discOf(b))], ['Total', rs(b.total)]] : [['Total', rs(b.total)]]; if (retOf(b) > 0) rows.push(['Less: returns', rs(retOf(b))]); rows.push(['Paid', rs(paidOf(b))]); if (creditOf(b) > 0) rows.push(['Credit to adjust', rs(creditOf(b))]);
   let ty = e + 22; doc.setFontSize(10);
@@ -775,7 +780,7 @@ function retRegister(pid) {
   return `<h3>Return register — ${pid ? esc(P(pid)?.name) : 'all customers'}${retBill ? ' · ' + retBill : ''} (${list.length})</h3>
    <div class="rtabs" style="margin-bottom:10px"><span class="mut">Status:</span>${RET_STATUS.map(([k, l, f]) => `<button type="button" class="sm ${k === retStatus ? '' : 'ghost'}" aria-pressed="${k === retStatus}" data-act="retStatus" data-v="${k}">${l} (${mine.filter(f).length})</button>`).join('')}</div><table><tr><th>ID</th><th>Customer</th><th>Invoice</th><th>Item</th><th class="r">Credit</th><th>Status</th><th></th></tr>
    ${list.map(r => `<tr class="${retDelayed(r) ? 'overdue' : ''}"><td>${r.id}<br><small class="mut">${fmtD(r.date)}</small></td><td>${esc(P(r.partyId)?.name)}<br><small class="mut">${esc(P(r.partyId)?.city)}</small></td>
-   <td>${r.billId || '—'}</td><td>${esc(r.item)} ×${r.qty}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
+   <td>${r.billId || '—'}</td><td>${esc(r.item)} ×${r.qty}${r.status === 'Picked' && r.reqQty !== r.qty ? `<br><small class="mut">asked ${r.reqQty}, picked ${r.qty}</small>` : ''}</td><td class="r">${inr(r.amount)}</td><td>${tag(r.status, r.status === 'Pending Pickup' ? (retDelayed(r) ? 'red' : 'gold') : 'green')}${retDelayed(r) ? '<br>' + tag('DELAYED', 'red') : ''}</td>
    <td>${r.status === 'Pending Pickup' ? `<button class="sm" data-act="picked" data-v="${r.id}">Picked ✓</button>` : ''}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${retStatus !== 'all' ? 'No ' + chosen[1].toLowerCase() + ' returns' : pid ? 'No returns for this customer' : 'No returns'}${pid && retStatus !== 'all' ? ' for this customer' : ''}</td></tr>`}</table>`;
 }
 const retBillOpts = pid => '<option value="">' + (pid ? '— select invoice —' : '— select customer first —') + '</option>' + (pid ? retBills(pid).map(b => `<option value="${b.id}" ${b.id === retBill ? 'selected' : ''}>${b.id} · ${fmtD(b.date)} · ${inr(b.total)}</option>`).join('') : '');
@@ -798,7 +803,7 @@ function routeStops() {
   const stops = {};
   const add = (city, o) => (stops[city] = stops[city] || []).push(o);
   db.bills.filter(b => b.delivery === 'Pending' && P(b.partyId)?.type === 'customer').forEach(b => { const left = b.items.map((i, n) => ({ n, i })).filter(x => !x.i.done); if (left.length) add(P(b.partyId).city || 'Unknown', { k: 'Deliver', id: b.id, p: P(b.partyId), rows: left.map(x => ({ n: x.n, text: x.i.desc, qty: x.i.qty })), items: left.map(x => x.i.qty + ' × ' + x.i.desc), t: `Bill ${b.id} (${left.map(x => x.i.qty + '×' + x.i.desc).join(', ')})` }); });
-  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), items: [`${r.qty} × ${r.item}`], t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
+  db.returns.filter(r => r.status === 'Pending Pickup' && P(r.partyId)).forEach(r => add(P(r.partyId).city || 'Unknown', { k: 'Pick up return', id: r.id, p: P(r.partyId), item: r.item, qty: r.qty, items: [`${r.qty} × ${r.item}`], t: `${r.item} ×${r.qty}`, late: retDelayed(r) }));
   return { stops, cities: Object.keys(stops).sort() };
 }
 function routePdf(driver) {
@@ -827,7 +832,7 @@ function townHtml(c, list) {
       return `<div class="inv"><div class="invhead"><b>Invoice ${esc(s.id)}</b><span class="mut">${got ? got + ' of ' + tot + ' delivered' : tot + ' item' + (tot > 1 ? 's' : '')}</span></div>
       ${s.rows.map(x => `<div class="irow"><span class="itxt">${esc(x.text)}<small class="ordq">Ordered: <b>${x.qty}</b></small></span><span class="dqbox"><label>Delivered</label><input type="number" class="dq" value="${x.qty}" min="0" max="${x.qty}" step="any" inputmode="decimal"></span><button type="button" class="dbtn" data-act="itemDone" data-v="${esc(s.id)}:${x.n}">Delivered</button></div>`).join('')}</div>`; }).join('')}
     ${g.ret.map(s => `<div class="inv take"><div class="invhead"><b>Take back</b><span class="mut">${esc(s.id)}${s.late ? ' · late' : ''}</span></div>
-      <div class="irow"><span class="itxt">${esc(s.items[0])}</span><button type="button" class="dbtn pick" data-act="retDone" data-v="${esc(s.id)}">Picked up</button></div></div>`).join('')}</div>`; }).join('')}</div>`;
+      <div class="irow"><span class="itxt">${esc(s.item)}<small class="ordq">To pick up: <b>${s.qty}</b></small></span><span class="dqbox"><label>Picked up</label><input type="number" class="pq dq" value="${s.qty}" min="0" max="${s.qty}" step="any" inputmode="decimal"></span><button type="button" class="dbtn pick" data-act="retDone" data-v="${esc(s.id)}">Picked up</button></div></div>`).join('')}</div>`; }).join('')}</div>`;
 }
 function vRoute() {
   const { stops, cities } = routeStops(), list = drivers(), d = chosenDriver(), all = cities.flatMap(c => stops[c]);
@@ -1204,8 +1209,8 @@ const ACT = {
   newParty: v => modal(partyForm(v)), editParty: v => modal(partyForm(P(v).type, P(v))),
   invoice: invoiceModal, pay: payModal, statement: statementModal,
   deliver: v => { setDelivered(db.bills.find(b => b.id === v), true); save(); render(); toast('Marked delivered'); },
-  itemDone: (v, el) => { const [id, n] = v.split(':'), b = db.bills.find(x => x.id === id), it = b && b.items[+n]; if (!it) return; const inp = el.closest('.irow').querySelector('.dq'); let q = parseFloat(inp.value); if (isNaN(q) || q <= 0) return toast('Enter how many you delivered'); if (q > it.qty) return toast('Ordered quantity is only ' + it.qty); it.done = true; it.dq = q; b.delivery = allDone(b) ? 'Delivered' : 'Pending'; save(); render(); snack(q + ' of ' + it.qty + ' ' + it.desc + ' delivered', () => { it.done = false; it.dq = 0; b.delivery = 'Pending'; save(); render(); }); },
-  retDone: v => { const x = db.returns.find(q => q.id === v); if (!x) return; x.status = 'Picked'; save(); render(); snack(x.item + ' picked up', () => { x.status = 'Pending Pickup'; save(); render(); }); },
+  itemDone: (v, el) => { const [id, n] = v.split(':'), b = db.bills.find(x => x.id === id), it = b && b.items[+n]; if (!it) return; const inp = el.closest('.irow').querySelector('.dq'); let q = parseFloat(inp.value); if (isNaN(q) || q <= 0) return toast('Enter how many you delivered'); if (q > it.qty) return toast('Ordered quantity is only ' + it.qty); it.done = true; it.dq = q; b.delivery = allDone(b) ? 'Delivered' : 'Pending'; recalcTotal(b); save(); render(); snack(q + ' of ' + it.qty + ' ' + it.desc + ' delivered', () => { it.done = false; it.dq = 0; b.delivery = 'Pending'; recalcTotal(b); save(); render(); }); },
+  retDone: (v, el) => { const x = db.returns.find(q => q.id === v); if (!x) return; const q = parseFloat(el.closest('.irow').querySelector('.pq').value); if (isNaN(q) || q <= 0) return toast('Enter how many you picked up'); if (q > x.qty) return toast('Only ' + x.qty + ' was to be picked up'); const was = { qty: x.qty, amount: x.amount, req: x.reqQty }, unit = x.amount / x.qty; x.reqQty = x.qty; x.qty = q; x.amount = money(unit * q); x.status = 'Picked'; save(); render(); snack(q + ' of ' + x.reqQty + ' ' + x.item + ' picked up', () => { x.qty = was.qty; x.amount = was.amount; x.reqQty = was.req; x.status = 'Pending Pickup'; save(); render(); }); },
   picked: v => { db.returns.find(r => r.id === v).status = 'Picked'; save(); render(); toast('Return picked up'); },
   sigPad: sigPadModal, sigUse,
   sigTab: v => { sigTabNow = v; $('#sigdraw').style.display = v === 'draw' ? '' : 'none'; $('#sigtype').style.display = v === 'type' ? '' : 'none'; $('#sigtab-draw').classList.toggle('ghost', v !== 'draw'); $('#sigtab-type').classList.toggle('ghost', v !== 'type'); },
