@@ -669,11 +669,11 @@ function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
   const msg = invoiceText(b);
   modal('<div class="scroll">' + invoiceDoc(b) + `</div><p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
-   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}${p.type !== 'vendor' && isOwner() ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
+   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> ${billBtns(b)}${p.type !== 'vendor' ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
 function discountModal(id) {
-  if (!isOwner()) return toast('Only the owner can give a discount');
+  if (!isOwner()) { const m = me(); return toast(m ? `Only the owner can give a discount. You are signed in as ${m.name} (${m.level}). In Admin Profile, set Level to Owner and the login email.` : 'Only the owner can give a discount. Add your profile in Admin Profile with Level Owner.'); }
   const b = db.bills.find(x => x.id === id), g = grossOf(b), d = discOf(b);
   modal(`<h3>Discount · ${b.id}</h3><p>Bill amount: <b>${inr(g)}</b></p><form data-form="saveDisc" data-id="${id}" data-gross="${g}">
   <div class="row"><div class="f"><label>Discount %</label><input type="number" name="pct" min="0" max="100" step="any" value="${d ? money(d / g * 100) : 0}" data-input="discPct"></div>
