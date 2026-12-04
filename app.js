@@ -23,6 +23,8 @@ const isAdminRow = e => String(e.role).startsWith('admin|');
 const toAdmin = e => { const [, level, snd, pnid, email, title, sig] = e.role.split('|'); return { id: e.id, name: e.name, phone: e.phone || '', level, sender: snd === '1', pnid: pnid || '', email: email || '', title: title || '', sig: sig || '' }; };
 /* who is signed in: the profile whose login email matches; otherwise the WhatsApp sender profile */
 let authEmail = '';
+const meStrict = () => { const e = authEmail.toLowerCase(); return (e && db && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || null; };
+const isAdmin = () => meStrict()?.level === 'Admin';
 const me = () => { const e = authEmail.toLowerCase(); return (e && db.admins.find(a => a.email && a.email.toLowerCase() === e)) || sender() || db.admins[0] || null; };
 
 /* ---------- Supabase persistence (only changed rows are written) ---------- */
@@ -122,7 +124,7 @@ const NAV = [['dash', 'Customer Dashboard'], ['sdash', 'Supplier Dashboard'], ['
   ['bill', 'Customer Bill'], ['sbill', 'Supplier Bill'], ['bills', 'All Bills'], ['returns', 'Returns'],
   ['dues', 'Due Reminders'], ['route', 'Driver Route'], ['staff', 'Employees'], ['reports', 'Reports'], ['admin', 'Admin Profile']];
 let page = 'dash', sel = { customer: null, vendor: null }, filt = '';
-const go = p => { page = p; $('#side').classList.remove('open'); render(); };
+const go = p => { if (p === 'logins' && !isAdmin()) p = 'dash'; page = p; $('#side').classList.remove('open'); render(); };
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); setTimeout(() => e.classList.remove('show'), 2200); }
 function modal(html) { $('#mbody').innerHTML = html; $('#modal').classList.remove('hidden'); }
 const closeModal = () => $('#modal').classList.add('hidden');
@@ -156,11 +158,13 @@ function showSearch() {
 const clearSearch = () => { $('#gsin').value = ''; $('#gsres').classList.add('hidden'); };
 
 function render() {
-  $('#nav').innerHTML = NAV.map(([k, l]) => `<a class="${k === page ? 'on' : ''}" data-act="go" data-v="${k}">${ic(k)}<span>${l}</span></a>`).join('');
-  $('#title').textContent = (NAV.find(n => n[0] === page) || [])[1] || '';
+  if (page === 'logins' && !isAdmin()) page = 'dash';
+  const navList = isAdmin() ? [...NAV, ['logins', 'User Logins']] : NAV;
+  $('#nav').innerHTML = navList.map(([k, l]) => `<a class="${k === page ? 'on' : ''}" data-act="go" data-v="${k}">${ic(k)}<span>${l}</span></a>`).join('');
+  $('#title').textContent = (navList.find(n => n[0] === page) || [])[1] || '';
   renderTop();
   $('#view').innerHTML = ({ dash: vDash, customers: () => vParties('customer'), vendors: () => vParties('vendor'), sdash: vSDash, bill: () => vBill('customer'), sbill: () => vBill('vendor'), bills: vBills,
-    returns: vReturns, route: vRoute, dues: vDues, staff: vStaff, reports: vReports, admin: vAdmin })[page]();
+    returns: vReturns, route: vRoute, dues: vDues, staff: vStaff, reports: vReports, admin: vAdmin, logins: vLogins })[page]();
   renderOwner();
   if (page === 'bill' || page === 'sbill') recalc();
 }
@@ -843,7 +847,7 @@ async function remindAll() {
 }
 
 /* ---------- Admin profiles ---------- */
-const LEVELS = ['Owner', 'Staff'];
+const LEVELS = ['Owner', 'Staff', 'Admin'];
 let adminEdit = null;
 async function removeStaffRow(id) {
   await saving;
@@ -890,7 +894,7 @@ function vAdmin() {
   <p class="hint">To replace the number, press Edit, or add a new profile and choose "Use for WhatsApp".</p>
   <div class="scroll"><table><tr><th>Name</th><th>Login / signature</th><th>Level</th><th></th></tr>
   ${db.admins.map(a => `<tr><td><b>${esc(a.name)}</b>${a.sender ? '<br>' + tag('WhatsApp sender', 'green') : ''}<br><small class="mut">${esc(a.phone)}${a.title ? ' · ' + esc(a.title) : ''}</small></td><td>${a.email ? esc(a.email) : '<small class="mut">No login email</small>'}<br>${a.sig ? `<img class="sigth" src="${a.sig}" alt="Signature">` : '<small class="mut">No signature</small>'}</td><td>${tag(a.level, 'gold')}</td><td>${a.sender ? '' : `<button class="sm" data-act="useSender" data-v="${a.id}">Use for WhatsApp</button> `}<button class="sm ghost" data-act="editAdmin" data-v="${a.id}">Edit</button> <button class="sm ghost" data-act="delAdmin" data-v="${a.id}" aria-label="Delete profile">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="mut">No profiles yet</td></tr>'}</table></div>
-  <p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
+  <p class="hint">Levels: <b>Owner</b> can give discounts. <b>Admin</b> can also create logins (User Logins screen). <b>Staff</b> can do neither.</p><p class="hint">Each person who signs in should have their own profile with their login email. Their name, designation and signature are printed on every invoice and statement they print, download or send.</p><p class="hint">Automatic sending works only for a number registered with the WhatsApp Business Cloud API in your Meta account. Level is a label; it does not limit what a person can open.</p></div></div>`;
 }
 
 /* ---------- signature picture ---------- */
@@ -917,6 +921,37 @@ document.addEventListener('change', async e => {
   try { const s = await sigFromFile(f); const form = e.target.closest('form'); form.elements.sig.value = s; $('#sigprev').innerHTML = `<img src="${s}" alt="Signature">`; toast('Signature ready. Press Save changes'); }
   catch (er) { e.target.value = ''; toast(er.message); }
 });
+
+/* ---------- User Logins (Admin only) ---------- */
+ICONS.logins = ICONS.users;
+let loginUsers = null, loginErr = '';
+async function loginCall(body) {
+  const { data, error } = await sb.functions.invoke('manage-users', { body });
+  if (error) return { ok: false, error: /404|not found|Failed to send|fetch/i.test(error.message) ? 'The login service is not set up yet. Deploy the "manage-users" function in Supabase (see supabase/functions/manage-users/index.ts).' : error.message };
+  return data || { ok: false, error: 'No answer from the server' };
+}
+async function loadLogins() {
+  const r = await loginCall({ action: 'list' }); if (r.ok) { loginUsers = r.users; loginErr = ''; } else { loginUsers = []; loginErr = r.error; }
+  if (page === 'logins') render();
+}
+function vLogins() {
+  if (loginUsers === null) { loadLogins(); return '<div class="card"><h3>User Logins</h3><p>Loading…</p></div>'; }
+  const prof = em => db.admins.find(a => (a.email || '').toLowerCase() === String(em || '').toLowerCase());
+  return `<div class="grid g2"><div class="card"><h3>Create a login for an employee</h3>
+  <form data-form="createLogin" autocomplete="off"><div class="f"><label>Login email (user ID)</label><input type="email" name="email" required placeholder="employee@gmail.com" autocomplete="off"></div>
+  <div class="f"><label>Password (at least 8 characters)</label><input type="text" name="password" required minlength="8" maxlength="72" autocomplete="new-password" placeholder="Choose a password"></div>
+  <button>Create login</button></form>
+  <p class="hint">After creating the login, add the same email in Admin Profile (name, designation, signature, Level). Give the employee their email and password. Only an Admin sees this screen.</p></div>
+  <div class="card"><h3>Logins (${loginUsers.length})</h3>${loginErr ? `<p class="red">${esc(loginErr)}</p>` : ''}
+  <div class="scroll"><table><tr><th>Login email</th><th>Profile</th><th></th></tr>${loginUsers.map(u => { const a = prof(u.email); return `<tr><td><b>${esc(u.email)}</b><br><small class="mut">${u.last ? 'Last sign-in ' + fmtD(u.last) : 'Never signed in'}</small></td><td>${a ? esc(a.name) + '<br>' + tag(a.level, 'gold') : '<small class="mut">No profile yet. Add one in Admin Profile.</small>'}</td><td><button class="sm ghost" data-act="loginPass" data-v="${esc(u.id)}">New password</button> <button class="sm ghost" data-act="loginDel" data-v="${esc(u.id)}" aria-label="Remove login">✕</button></td></tr>`; }).join('') || '<tr><td colspan=3 class="mut">No logins</td></tr>'}</table></div></div></div>`;
+}
+async function createLogin(d) {
+  const email = d.email.trim().toLowerCase(), password = d.password;
+  if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid email'); if (password.length < 8) return toast('Password must be at least 8 characters');
+  toast('Creating login…'); const r = await loginCall({ action: 'create', email, password });
+  if (!r.ok) return toast(r.error);
+  loginUsers = null; render(); toast('Login created. Give ' + email + ' the password you chose.');
+}
 
 /* ---------- Staff ---------- */
 function vStaff() {
@@ -1001,6 +1036,8 @@ const ACT = {
   periodApply: () => { const from = $('#pfrom').value, to = $('#pto').value; if (!from || !to) return toast('Choose both From and To dates'); if (from > to) return toast('From date must be before To date'); if ((new Date(to) - new Date(from)) / 864e5 > 3660) return toast('Choose a range of 10 years or less'); Object.assign(per, { key: 'custom', from, to }); render(); },
   rtab: v => { rpt.tab = v; render(); }, rprint: () => printDoc(reportDoc(reportData())), rpdf: () => { const r = reportData(); reportPdf(r).save(r.title.replace(/\W+/g, '-') + '.pdf'); }, rcsv: () => downloadCsv(reportData()),
   discBill: v => discountModal(v),
+  loginPass: async v => { const p = prompt('Type the new password (at least 8 characters):'); if (p === null) return; if (p.length < 8) return toast('Password must be at least 8 characters'); const r = await loginCall({ action: 'setPassword', id: v, password: p }); toast(r.ok ? 'Password changed' : r.error); },
+  loginDel: async v => { const u = (loginUsers || []).find(x => x.id === v); if (!u || !confirm(`Remove the login ${u.email}? This person will no longer be able to sign in.`)) return; const r = await loginCall({ action: 'remove', id: v }); if (!r.ok) return toast(r.error); loginUsers = null; render(); toast('Login removed'); },
   printInv: v => printDoc(invoiceDoc(db.bills.find(b => b.id === v))), pdfInv: v => invoicePdf(db.bills.find(b => b.id === v)).save(v + '.pdf'),
   shareInv: v => { const b = db.bills.find(x => x.id === v), p = P(b.partyId); sendWhatsApp(invoicePdf(b), v + '.pdf', invoiceText(b), p, 'invoice'); },
   printSt: v => printDoc(statementDoc(v)), pdfSt: v => statementPdf(v).save('Statement-' + v + '.pdf'),
@@ -1060,6 +1097,7 @@ document.addEventListener('submit', e => {
   if (f === 'saveParty') { Object.assign(P(id), d, { tol: +d.tol }); save(); closeModal(); render(); toast('Saved'); }
   if (f === 'saveAdmin') return saveAdmin(d, id);
   if (f === 'saveDisc') return saveDisc(d, id);
+  if (f === 'createLogin') return createLogin(d);
   if (f === 'createStaff') { db.employees.push({ id: Date.now(), ...d }); save(); render(); toast('Employee added'); }
   if (f === 'pay') { db.bills.find(b => b.id === id).pays.push({ date: d.date, amt: +d.amt }); save(); closeModal(); render(); toast('Payment recorded'); }
   if (f === 'editBill') return saveBillEdit(d, id);
