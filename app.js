@@ -374,6 +374,10 @@ function vBill(kind) {
    <div class="row"><div class="f"><label>${sup ? 'Paid now to supplier (₹)' : 'Paid now (₹)'} — leave 0 if credit</label><input type="number" name="paid" value="0" min="0"></div>
    <div class="f"><label>${sup ? 'Goods received?' : 'Delivery'}</label><select name="delivery"><option value="Pending">${sup ? 'Not received yet' : 'Pending'}</option><option value="Delivered">${sup ? 'Received' : 'Delivered'}</option></select></div>
    <div class="f"><label>Total</label><div style="font-size:26px" class="gd" id="grand">₹0</div></div></div>
+   ${sup ? '' : `<div class="row"><div class="f"><label>Discount % (or enter the amount)</label><input type="number" name="dpct" min="0" max="100" step="any" placeholder="0" data-input="newPct" ${isOwner() ? '' : 'disabled'}></div>
+   <div class="f"><label>Discount amount ₹ (or enter the %)</label><input type="number" name="damt" min="0" step="any" placeholder="0" data-input="newAmt" ${isOwner() ? '' : 'disabled'}></div>
+   <div class="f"><label>Total after discount</label><div style="font-size:22px" class="gd" id="gnet">₹0</div></div></div>
+   <p class="hint">${isOwner() ? 'Enter either the percentage or the amount, not both. Leave empty for no discount.' : 'Only the owner can give a discount (set Level to Owner in Admin Profile).'}</p>`}
    <button>${sup ? 'Save Supplier Bill' : 'Save &amp; Generate Invoice'}</button></form></div>`;
   window.__items = items; setTimeout(addRow, 0); return html;
 }
@@ -387,8 +391,11 @@ function recalc() {
   [['#items', '#grand'], ['#eitems', '#egrand']].forEach(([t, total]) => {
     let g = 0; document.querySelectorAll(t + ' tr').forEach((r, i) => { if (!i) return; const a = (+r.querySelector('[name=qty]').value || 0) * (+r.querySelector('[name=price]').value || 0); r.querySelector('.amt').textContent = inr(a); g += a; });
     const e = $(total); if (e) e.textContent = inr(g);
+    if (t === '#items' && $('#gnet')) $('#gnet').textContent = inr(g - newDisc(g));
   });
 }
+/* discount typed on the new bill: percentage wins if filled, otherwise the amount */
+const newDisc = gross => { const f = $('[data-form=createBill]'); if (!f || !f.elements.dpct || f.elements.dpct.disabled) return 0; const p = Math.min(100, Math.max(0, +f.elements.dpct.value || 0)), a = Math.max(0, +f.elements.damt.value || 0); return Math.min(gross, money(p > 0 ? gross * p / 100 : a)); };
 const readItems = t => [...document.querySelectorAll(t + ' tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value })).filter(i => (i.code || i.desc) && i.qty > 0);
 
 /* ---------- Edit / delete a saved bill ---------- */
@@ -1034,6 +1041,7 @@ document.addEventListener('input', e => {
     if (k === 'discPct') { const p = Math.min(100, Math.max(0, +e.target.value || 0)); f.elements.amt.value = money(g * p / 100); } else { const a = Math.min(g, Math.max(0, +e.target.value || 0)); f.elements.pct.value = g ? money(a / g * 100) : 0; }
     $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
   }
+  if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }
@@ -1059,7 +1067,11 @@ document.addEventListener('submit', e => {
     const items = readItems('#items');
     if (!items.length) return toast('Add at least one item');
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
-    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), tot), d.delivery); save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: 'all' }; go('bills'); invoiceModal(bid);
+    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), disc = kind === 'customer' && isOwner() ? newDisc(money(tot)) : 0;
+    if (+d.dpct > 0 && +d.damt > 0) return toast('Enter either the discount % or the discount amount, not both');
+    const bid = addBill(d.party, d.date, items, Math.min(Math.max(+d.paid || 0, 0), money(tot - disc)), d.delivery);
+    if (disc > 0) { const nb = db.bills.find(x => x.id === bid); nb.disc = disc; nb.total = money(tot - disc); }
+    save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: 'all' }; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
     const lines = returnLines(d.party), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
