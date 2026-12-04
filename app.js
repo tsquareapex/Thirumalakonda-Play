@@ -302,7 +302,7 @@ function vDash() {
   const r = range(), cs = db.parties.filter(p => p.type === 'customer'), L = cs.map(p => ({ p, l: rangeLedger(p.id, r) }));
   const sum = k => L.reduce((s, x) => s + x.l[k], 0);
   const od = L.filter(x => x.l.overdue > 0), bills = L.flatMap(x => x.l.bills);
-  const rets = L.flatMap(x => x.l.rets), pendRet = rets.filter(x => x.status === 'Pending Pickup');
+  const rets = L.flatMap(x => x.l.rets), pendRet = L.flatMap(x => x.l.allRets).filter(x => x.status === 'Pending Pickup'); // waiting for pickup is a to-do list: counts every date, not just this period
   const pendDel = bills.filter(b => b.delivery === 'Pending');
   return heroBanner('Premium Interior<br>Materials for <em>Modern Spaces</em>', 'Plywood · Veneer Sheets · Laminates · Hardware · Fittings', 'New Customer Bill', 'bill') + materialsStrip() + periodBar() + `
   <div class="grid g4">
@@ -311,7 +311,7 @@ function vDash() {
     <div class="card kpi ico"><span class="kic">${ic('returns')}</span><div><small>Returns Value</small><b>${inr(sum('ret'))}</b><small>${rets.length} return(s)</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Balance (after returns)</small><b>${inr(sum('balance'))}</b><small>sales − collected − returns</small></div></div>
     <div class="card kpi ico red"><span class="kic">${ic('clock')}</span><div><small>Overdue Amount</small><b>${inr(sum('overdue'))}</b><small>${od.length} customer(s) · period's bills</small></div></div>
-    <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Returns Pending Pickup</small><b>${pendRet.length}</b><small>${pendRet.filter(retDelayed).length} delayed</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Returns Pending Pickup</small><b>${pendRet.length}</b><small>${pendRet.filter(retDelayed).length} delayed · all dates</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('truck')}</span><div><small>Deliveries Pending</small><b>${pendDel.length}</b><small>from period's bills</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('users')}</span><div><small>Active Customers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${cs.length} total</small></div></div>
   </div>
@@ -418,7 +418,7 @@ const newDisc = gross => { const f = $('[data-form=createBill]'); if (!f || !f.e
 const readItems = t => [...document.querySelectorAll(t + ' tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value })).filter(i => (i.code || i.desc) && i.qty > 0);
 
 /* ---------- Edit / delete a saved bill ---------- */
-const billBtns = b => `<button class="sm ghost" data-act="editBill" data-v="${b.id}">Edit</button> <button class="sm ghost" data-act="delBill" data-v="${b.id}">Delete</button>`;
+const billBtns = (b, noDelete, bossEdit) => (!bossEdit || roleNow() === 'Admin' || roleNow() === 'Owner' ? `<button class="sm ghost" data-act="editBill" data-v="${b.id}">Edit</button> ` : '') + (noDelete ? '' : `<button class="sm ghost" data-act="delBill" data-v="${b.id}">Delete</button>`);
 const billReturns = id => db.returns.filter(r => r.billId === id);
 function editBillModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId), sup = p.type === 'vendor', rets = billReturns(id);
@@ -492,7 +492,7 @@ function vBills() {
   <table class="bills"><tr><th>Bill</th><th>Date</th><th>${sup ? 'Supplier' : 'Customer'}</th><th class="r">Total</th>${sup ? '' : '<th class="r">Return deducted</th>'}<th class="r">Paid</th><th class="r">Due</th><th>Status</th><th></th></tr>
   ${bs.map(b => { const [label, colour] = names[statusOf(b)]; return `<tr class="${isOver(b) ? 'overdue' : ''}"><td class="nw">${b.id}</td><td class="nw">${fmtD(b.date)}</td><td>${esc(P(b.partyId).name)}</td>
   <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}</td><td class="r">${dueCell(b)}</td><td>${tag(label, colour)}</td>
-  <td class="acts">${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}
+  <td class="acts">${dueOf(b) > 0 && b.delivery === 'Delivered' ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : ''}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b, view.status !== 'paid', view.status === 'unpaid')}
   ${b.delivery === 'Pending' ? `<button class="sm ghost" data-act="deliver" data-v="${b.id}">${sup ? 'Received ✓' : 'Delivered ✓'}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${'Nothing here: no ' + who + ' bills in "' + ({ pending: sup ? 'Receiving' : 'Delivery', unpaid: 'Payment', paid: 'Paid' })[view.status] + '"' + (view.party ? ' for this ' + who : '')}</td></tr>`}</table></div>`;
 }
 /* ---------- Documents: print layout, PDF, WhatsApp share ---------- */
