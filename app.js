@@ -584,17 +584,17 @@ function pdfFoot(doc) {
 }
 /* signature block: the signed-in person's name, designation and signature picture */
 function pdfSign(doc, y, custLabel) {
-  if (y > 670) { doc.addPage(); y = 50; }
-  const m = me(); y += 34;
-  doc.setDrawColor(150, 150, 150); doc.setLineWidth(0.6); doc.line(40, y + 44, 200, y + 44);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); doc.text(custLabel, 40, y + 56);
+  if (y > 650) { doc.addPage(); y = 50; }
+  const m = me(); y += 44;
+  doc.setDrawColor(150, 150, 150); doc.setLineWidth(0.6); doc.line(40, y + 54, 200, y + 54);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); doc.text(custLabel, 40, y + 66);
   doc.text('For ' + SHOP.name, 555, y - 4, { align: 'right' });
-  if (m && m.sig) { try { doc.addImage(m.sig, 'PNG', 435, y, 120, 40); } catch (e) { console.warn('signature not added', e); } }
-  doc.line(395, y + 44, 555, y + 44);
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...NAVY); doc.text(m ? m.name : 'Authorised signatory', 555, y + 58, { align: 'right' });
+  if (m && m.sig) { try { doc.addImage(m.sig, 'PNG', 405, y, 150, 50); } catch (e) { console.warn('signature not added', e); } }
+  doc.line(395, y + 54, 555, y + 54);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...NAVY); doc.text(m ? m.name : 'Authorised signatory', 555, y + 68, { align: 'right' });
   const sub = [m && m.title, m && m.phone ? 'Ph: ' + m.phone : ''].filter(Boolean).join('   |   ');
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); if (sub) doc.text(sub, 555, y + 70, { align: 'right' });
-  return y + 76;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 100, 100); if (sub) doc.text(sub, 555, y + 80, { align: 'right' });
+  return y + 86;
 }
 function invoicePdf(b) {
   const p = P(b.partyId), sup = p.type === 'vendor', m = me();
@@ -924,6 +924,7 @@ function vPeople() {
   <div class="f"><label>Login ID or email (what this person types to sign in)</label><input name="email" value="${esc(showId(a0 && a0.email))}" placeholder="e.g. staff1" autocapitalize="none"></div>
   <div class="f"><label>Signature picture (photo of the signature on white paper)</label><input type="file" accept="image/*" data-input="sigfile"><input type="hidden" name="sig" value="${esc(a0 && a0.sig)}">
   <div class="sigprev" id="sigprev">${a0 && a0.sig ? `<img src="${a0.sig}" alt="Signature">` : '<span class="mut">No signature added</span>'}</div><button type="button" class="sm ghost" data-act="sigClear">Remove signature</button></div>
+  <div class="f"><label>Background clean-up (move left if grey paper still shows, right if the signature looks faint)</label><input type="range" min="0.80" max="0.95" step="0.01" value="0.88" data-input="sigstr"></div>
   <div class="f"><label>WhatsApp Phone number ID (optional, from Meta — for automatic sending)</label><input name="pnid" inputmode="numeric" value="${esc(a0 && a0.pnid)}"></div>
   <label class="chk"><input type="checkbox" name="sender" ${(a0 && a0.sender) || (!a0 && !db.admins.length) ? 'checked' : ''}> Use this number for WhatsApp, chatbot and invoices</label></div>
   <button>${e.id ? 'Save changes' : 'Add employee'}</button> ${e.id ? '<button type="button" class="ghost" data-act="cancelPerson">Cancel</button>' : ''}</form></div>
@@ -937,28 +938,70 @@ function vPeople() {
 const vNone = () => `<div class="card"><h3>No access yet</h3><p>Your login (${esc(authEmail)}) is not linked to an employee profile, or its role has no screens. Ask the Admin to add you in Employees with this login ID and a role.</p></div>`;
 
 /* ---------- signature picture ---------- */
-function sigFromFile(file) {
+/* A photo of a signature on paper becomes a clean digital signature: the paper (and any shadow or grey tint) is removed,
+   only the pen strokes are kept in dark ink, the picture is cropped tight to the strokes and saved as a transparent PNG. */
+let sigPrep = null;
+function sigLoad(file) {
   return new Promise((ok, no) => {
     if (!/^image\//.test(file.type)) return no(new Error('Choose a picture file'));
     const url = URL.createObjectURL(file), img = new Image();
     img.onerror = () => { URL.revokeObjectURL(url); no(new Error('Could not read this picture')); };
-    img.onload = () => {
-      const W = 360, H = 120, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
-      const k = Math.min(W / img.width, H / img.height), w = img.width * k, h = img.height * k;
-      g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.drawImage(img, (W - w) / 2, (H - h) / 2, w, h); URL.revokeObjectURL(url);
-      const d = g.getImageData(0, 0, W, H), px = d.data;
-      for (let i = 0; i < px.length; i += 4) { const lum = (px[i] + px[i + 1] + px[i + 2]) / 3; px[i + 3] = lum >= 225 ? 0 : lum <= 140 ? 255 : Math.round((225 - lum) / 85 * 255); }
-      g.putImageData(d, 0, 0); ok(c.toDataURL('image/png'));
-    };
+    img.onload = () => { URL.revokeObjectURL(url); try { ok(sigAnalyse(img)); } catch (e) { no(e); } };
     img.src = url;
   });
 }
+/* works out, for every pixel, how dark it is compared with the paper around it (0 = paper, 1 = ink) */
+function sigAnalyse(img) {
+  const k = Math.min(1, 1000 / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h), px = d.data, n = w * h, ratio = new Float32Array(n);
+  let see = false; for (let i = 3; i < px.length; i += 4) if (px[i] < 200) { see = true; break; }
+  if (see) { for (let i = 0; i < n; i++) ratio[i] = 1 - px[i * 4 + 3] / 255; }            // already transparent: keep its own shape
+  else {
+    const lum = new Float32Array(n); for (let i = 0; i < n; i++) lum[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
+    const B = Math.max(8, Math.round(Math.max(w, h) / 40)), bw = Math.ceil(w / B), bh = Math.ceil(h / B); let bg = new Float32Array(bw * bh);
+    for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {          // paper brightness of each block = its light end
+      const v = []; for (let y = by * B; y < Math.min(h, by * B + B); y++) for (let x = bx * B; x < Math.min(w, bx * B + B); x++) v.push(lum[y * w + x]);
+      v.sort((a, b) => a - b); bg[by * bw + bx] = v[Math.floor(v.length * 0.85)] || 255;
+    }
+    for (let pass = 0; pass < 2; pass++) { const nb = new Float32Array(bg.length);  // smooth the blocks
+      for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) { let s = 0, m = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = by + dy, xx = bx + dx; if (yy >= 0 && yy < bh && xx >= 0 && xx < bw) { s += bg[yy * bw + xx]; m++; } } nb[by * bw + bx] = s / m; }
+      bg = nb; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const fx = Math.min(bw - 1, Math.max(0, x / B - 0.5)), fy = Math.min(bh - 1, Math.max(0, y / B - 0.5)), x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(bw - 1, x0 + 1), y1 = Math.min(bh - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+      const b = (bg[y0 * bw + x0] * (1 - tx) + bg[y0 * bw + x1] * tx) * (1 - ty) + (bg[y1 * bw + x0] * (1 - tx) + bg[y1 * bw + x1] * tx) * ty;
+      ratio[y * w + x] = Math.min(1, lum[y * w + x] / Math.max(b, 40));
+    }
+  }
+  return { w, h, c, ratio };
+}
+/* strength: how dark a mark must be, compared with the paper, to count as ink (lower = removes more) */
+function sigRender(p, thr = 0.88) {
+  const { w, h, c, ratio } = p, lo = thr - 0.30, alpha = new Uint8ClampedArray(w * h), rows = new Uint32Array(h), cols = new Uint32Array(w);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const r = ratio[y * w + x], a = r >= thr ? 0 : r <= lo ? 1 : (thr - r) / (thr - lo);
+    alpha[y * w + x] = Math.round(a * 255); if (a > 0.5) { rows[y]++; cols[x]++; }
+  }
+  const first = (arr, min) => arr.findIndex(v => v >= min), last = (arr, min) => { for (let i = arr.length - 1; i >= 0; i--) if (arr[i] >= min) return i; return -1; };
+  const y0 = first(rows, 2), y1 = last(rows, 2), x0 = first(cols, 2), x1 = last(cols, 2);
+  if (y0 < 0 || x0 < 0 || y1 - y0 < 3 || x1 - x0 < 3) throw new Error('No signature found. Use a clear photo of a dark pen on white paper, or move the clean-up slider.');
+  const t = document.createElement('canvas'); t.width = w; t.height = h; const tg = t.getContext('2d'), id = tg.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) { id.data[i * 4] = 16; id.data[i * 4 + 1] = 26; id.data[i * 4 + 2] = 84; id.data[i * 4 + 3] = alpha[i]; }   // one clean dark-blue ink colour
+  tg.putImageData(id, 0, 0);
+  const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.03), sx = Math.max(0, x0 - pad), sy = Math.max(0, y0 - pad), sw = Math.min(w, x1 + pad) - sx, sh = Math.min(h, y1 + pad) - sy;
+  const W = 600, H = 200, o = document.createElement('canvas'); o.width = W; o.height = H; const og = o.getContext('2d'); og.imageSmoothingQuality = 'high';
+  const k = Math.min(W / sw, H / sh) * 0.96, dw = sw * k, dh = sh * k; og.drawImage(t, sx, sy, sw, sh, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  return o.toDataURL('image/png');
+}
+const sigFromFile = async (file, thr) => sigRender(await sigLoad(file), thr);
+const sigShow = (form, s) => { form.elements.sig.value = s; $('#sigprev').innerHTML = `<img src="${s}" alt="Signature">`; };
 document.addEventListener('change', async e => {
   if (e.target.dataset.input !== 'sigfile') return;
   const f = e.target.files[0]; if (!f) return;
-  if (f.size > 8e6) { e.target.value = ''; return toast('Picture is too big. Choose one under 8 MB'); }
-  try { const s = await sigFromFile(f); const form = e.target.closest('form'); form.elements.sig.value = s; $('#sigprev').innerHTML = `<img src="${s}" alt="Signature">`; toast('Signature ready. Press Save changes'); }
-  catch (er) { e.target.value = ''; toast(er.message); }
+  if (f.size > 12e6) { e.target.value = ''; return toast('Picture is too big. Choose one under 12 MB'); }
+  try { sigPrep = await sigLoad(f); const form = e.target.closest('form'), sl = form.querySelector('[data-input=sigstr]'); if (sl) sl.value = 0.88; sigShow(form, sigRender(sigPrep, 0.88)); toast('Signature ready. Press Save changes'); }
+  catch (er) { sigPrep = null; e.target.value = ''; toast(er.message); }
 });
 
 /* ---------- User Logins (Admin only) ---------- */
@@ -1113,6 +1156,7 @@ document.addEventListener('input', e => {
   }
   if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
   if (k === 'lvl') { $('#signsec').style.display = e.target.value ? '' : 'none'; $('#roleinfo').textContent = ROLE_INFO[e.target.value] || ROLE_INFO['']; }
+  if (k === 'sigstr') { if (!sigPrep) return toast('Choose the signature picture again to adjust it'); try { sigShow(e.target.form, sigRender(sigPrep, +e.target.value)); } catch (er) { toast(er.message); } }
   if (k === 'calc') recalc();
   if (k === 'fill') { const it = (window.__items || {})[e.target.value]; if (it) { const r = e.target.closest('tr'); r.querySelector('[name=desc]').value = it.desc; r.querySelector('[name=price]').value = it.price; recalc(); } }
   if (k === 'retParty') { retSel = e.target.value; $('#retLines').innerHTML = retTable(retSel); $('#retRegister').innerHTML = retRegister(retSel); }

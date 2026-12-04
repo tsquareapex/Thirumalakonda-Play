@@ -236,7 +236,7 @@ table.pd-t{width:100%;border-collapse:collapse;margin:6px 0 10px}
 .pd-note{font-size:11px;color:#555;margin:10px 0 0}.pd-alert{background:#fdecec;border-left:4px solid #d93a45;color:#9c1c26;border-radius:6px;padding:8px 12px;margin:10px 0 0;font-size:12.5px}
 .pd-sign{display:flex;justify-content:space-between;align-items:flex-end;margin-top:20px;padding-top:6px;page-break-inside:avoid}
 .pd-cust,.pd-own{width:230px;font-size:12px;line-height:1.35}.pd-own{text-align:right}.pd-own b{color:#13233f;font-size:13px}.pd-for{display:block;color:#7a6a4a}
-.pd-img{height:58px;display:flex;align-items:flex-end}.pd-own .pd-img{justify-content:flex-end}.pd-img img{max-height:56px;max-width:190px}
+.pd-img{height:68px;display:flex;align-items:flex-end}.pd-own .pd-img{justify-content:flex-end}.pd-img img{max-height:66px;max-width:215px}
 .pd-line{border-top:1.5px solid #13233f;margin-bottom:4px}.pd-sign small{color:#666}
 .pd-foot{background:#13233f;color:#e8c88c;text-align:center;font-size:11px;padding:9px;margin-top:16px;border-top:3px solid #f2a33a}
 .sigprev{margin:8px 0;min-height:70px;padding:8px;background:repeating-conic-gradient(#f3ecdd 0 25%,#fff 0 50%) 0 0/16px 16px;border:1px dashed var(--line);border-radius:10px;display:flex;align-items:center}.sigprev img{max-height:64px;max-width:100%}
