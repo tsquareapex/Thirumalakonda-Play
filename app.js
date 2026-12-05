@@ -237,7 +237,9 @@ function rangeLedger(pid, r) {
   const pays = l.bills.flatMap(b => b.pays).filter(p => inRange(p.date, r));
   const total = bills.reduce((s, b) => s + b.total, 0), paid = pays.reduce((s, p) => s + p.amt, 0), ret = rets.reduce((s, x) => s + x.amount, 0);
   const od = bills.filter(isOver);
-  return { allRets: l.rets, bills, rets, pays, total, paid, ret, balance: total - paid - ret, overdue: od.reduce((s, b) => s + dueOf(b), 0),
+  /* what is still due on the bills dated in this period (their own payments and returns, whenever they happened) */
+  const billPaid = bills.reduce((s, b) => s + paidOf(b), 0), billRet = bills.reduce((s, b) => s + retOf(b), 0);
+  return { allRets: l.rets, bills, rets, pays, total, paid, ret, billPaid, billRet, balance: money(total - billPaid - billRet), overdue: od.reduce((s, b) => s + dueOf(b), 0),
     isOver: od.length > 0 && l.balance > 0, active: !!(bills.length || rets.length || pays.length), outstanding: l.balance };
 }
 
@@ -297,7 +299,7 @@ function vSDash() {
     <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Total Purchases</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div></div>
     <div class="card kpi ico green"><span class="kic">${ic('coins')}</span><div><small>Paid to Suppliers</small><b>${inr(sum('paid'))}</b><small>payments made in period</small></div></div>
     <div class="card kpi ico red"><span class="kic">${ic('clock')}</span><div><small>Overdue Payable</small><b>${inr(sum('overdue'))}</b><small>${od.length} supplier(s) · period's bills</small></div></div>
-    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Payable</small><b>${inr(sum('balance'))}</b><small>purchases − paid${hasRet ? ' − returns' : ''}</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Payable</small><b>${inr(sum('balance'))}</b><small>still to pay on this period's bills</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('truck')}</span><div><small>Goods Awaiting Receipt</small><b>${pend.length}</b><small>from period's bills</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('users')}</span><div><small>Active Suppliers</small><b>${L.filter(x => x.l.active).length}</b><small>of ${vs.length} total</small></div></div>
   </div>
@@ -326,7 +328,7 @@ function vDash() {
     <div class="card kpi ico"><span class="kic">${ic('cart')}</span><div><small>Total Sales</small><b>${inr(sum('total'))}</b><small>${bills.length} bill(s)</small></div></div>
     <div class="card kpi ico green"><span class="kic">${ic('coins')}</span><div><small>Collected</small><b>${inr(sum('paid'))}</b><small>payments received in period</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('returns')}</span><div><small>Returns Value</small><b>${inr(sum('ret'))}</b><small>${rets.length} return(s)</small></div></div>
-    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Balance (after returns)</small><b>${inr(sum('balance'))}</b><small>sales − collected − returns</small></div></div>
+    <div class="card kpi ico"><span class="kic">${ic('wallet')}</span><div><small>Net Balance (after returns)</small><b>${inr(sum('balance'))}</b><small>still due on this period's bills</small></div></div>
     <div class="card kpi ico red"><span class="kic">${ic('clock')}</span><div><small>Overdue Amount</small><b>${inr(sum('overdue'))}</b><small>${od.length} customer(s) · period's bills</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('sbill')}</span><div><small>Returns Pending Pickup</small><b>${pendRet.length}</b><small>${pendRet.filter(retDelayed).length} delayed · all dates</small></div></div>
     <div class="card kpi ico"><span class="kic">${ic('truck')}</span><div><small>Deliveries Pending</small><b>${pendDel.length}</b><small>from period's bills</small></div></div>
@@ -359,12 +361,12 @@ function partyDetail(id, r) {
     <div class="r"><button class="sm" data-act="statement" data-v="${id}">Statement / Link</button> <button class="sm ghost" data-act="editParty" data-v="${id}">Edit</button></div></div>
   <div class="grid g4" style="margin:12px 0">
     <div class="card kpi"><small>${isC ? 'Total Business' : 'Total Purchases'}</small><b>${inr(l.total)}</b></div>
-    <div class="card kpi green"><small>Paid</small><b>${inr(l.paid)}</b></div>
+    <div class="card kpi green"><small>Paid on these bills</small><b>${inr(r ? l.billPaid : l.paid)}</b></div>
     <div class="card kpi ${l.overdue ? 'red' : ''}"><small>Overdue</small><b>${inr(l.overdue)}</b></div>
-    ${isC ? `<div class="card kpi"><small>Returns credited</small><b>${inr(l.ret)}</b></div>` : `<div class="card kpi"><small>Bills</small><b>${l.bills.length}</b></div>`}
+    ${isC ? `<div class="card kpi"><small>Returns on these bills</small><b>${inr(r ? l.billRet : l.ret)}</b></div>` : `<div class="card kpi"><small>Bills</small><b>${l.bills.length}</b></div>`}
   </div>
-  <p style="font-size:18px">${r ? 'Balance for this period' : 'Balance ' + (isC ? 'to receive' : 'to pay')}: <b class="${l.balance > 0 ? 'red' : 'green'}">${inr(l.balance)}</b></p>
-  ${r ? `<p class="hint">Outstanding today, all dates: <b>${inr(l.outstanding)}</b></p>` : ''}
+  <p style="font-size:18px">${r ? "Still due on the period's bills" : 'Balance ' + (isC ? 'to receive' : 'to pay')}: <b class="${l.balance > 0 ? 'red' : 'green'}">${inr(l.balance)}</b></p>
+  ${r ? `<p class="hint">Money received in this period (on any bill): <b>${inr(l.paid)}</b> · Outstanding today, all dates: <b>${inr(l.outstanding)}</b></p>` : ''}
   <div class="scroll"><table><tr><th>Bill</th><th>Date</th><th class="r">Total</th>${isC ? '<th class="r">Returns</th>' : ''}<th class="r">Paid</th><th class="r">Due</th><th></th></tr>
   ${l.bills.slice().reverse().slice(0, billLimit).map(b => `<tr class="${isOver(b) ? 'overdue' : ''}"><td>${b.id}</td><td>${fmtD(b.date)}</td><td class="r">${inr(b.total)}</td>${isC ? `<td class="r">${retCell(b)}</td>` : ''}<td class="r">${inr(paidOf(b))}</td>
     <td class="r">${dueCell(b)}</td><td>${dueOf(b) > 0 ? `<button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ` : tag('Paid', 'green') + ' '}<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button> ${billBtns(b)}</td></tr>`).join('') || `<tr><td colspan=7 class="mut">${r ? 'No bills in this period' : 'No bills yet'}</td></tr>`}</table></div>
@@ -722,7 +724,7 @@ function invoiceModal(id) {
   const b = db.bills.find(x => x.id === id), p = P(b.partyId);
   const msg = invoiceText(b);
   modal('<div class="scroll">' + invoiceDoc(b) + `</div><p style="margin-top:12px"><button data-act="printInv" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfInv" data-v="${id}">${ic('download')}Download PDF</button>
-   <button class="wa" data-act="freePdf" data-v="inv:${id}">Send on WhatsApp</button> <button class="ghost" data-act="shareInv" data-v="${id}">Auto-send PDF (needs Meta setup)</button> <button class="ghost" data-act="waText" data-v="inv:${id}">WhatsApp text (free)</button> ${can('bill') ? billBtns(b) : ''}${p.type !== 'vendor' ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
+   <button class="wa" data-act="shareInv" data-v="${id}">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="waText" data-v="inv:${id}">WhatsApp text (free)</button> ${can('bill') ? billBtns(b) : ''}${p.type !== 'vendor' ? ` <button class="sm" data-act="discBill" data-v="${id}">Discount</button>` : ''}</p><div id="wastatus" data-file="${id}.pdf"></div><div class="msg">${esc(msg)}</div>
    <p class="hint">Nothing is sent until you click. "Send on WhatsApp" sends the PDF from ${fromText()} to the customer or supplier. If it cannot be sent, the reason is shown here.</p>`);
 }
 function discountModal(id) {
@@ -751,7 +753,7 @@ function statementModal(id) {
   const { p, l, rows, head, label } = statementData(id), od = l.bills.filter(isOver), link = `${location.href.split('#')[0]}#statement/${id}`;
   const msg = statementText(id), mths = [...new Set([...l.bills.map(b => b.date), ...l.bills.flatMap(b => b.pays.map(x => x.date)), ...l.rets.map(x => x.date)].map(d => d.slice(0, 7)))].sort().reverse();
   const cur = stPeriod.from && stPeriod.from.slice(0, 7) === (stPeriod.to || '').slice(0, 7) && stPeriod.from.endsWith('-01') ? stPeriod.from.slice(0, 7) : '';
-  modal(`<p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">${ic('download')}Download PDF</button> <button class="wa" data-act="freePdf" data-v="st:${id}">Send on WhatsApp</button> <button class="ghost" data-act="shareSt" data-v="${id}">Auto-send PDF (needs Meta setup)</button> <button class="ghost" data-act="waText" data-v="st:${id}">WhatsApp text (free)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
+  modal(`<p style="margin:0 0 10px"><button data-act="printSt" data-v="${id}">${ic('print')}Print</button> <button class="ghost" data-act="pdfSt" data-v="${id}">${ic('download')}Download PDF</button> <button class="wa" data-act="shareSt" data-v="${id}">Send on WhatsApp (PDF)</button> <button class="ghost" data-act="waText" data-v="st:${id}">WhatsApp text (free)</button></p><div id="wastatus" data-file="Statement-${id}.pdf"></div>
   <div class="stfilter"><span class="mut">Statement for:</span> <button type="button" class="sm ${stPeriod.from || stPeriod.to ? 'ghost' : ''}" data-act="stAll" data-v="${id}">All dates</button>
   <select data-input="stMonth" data-v="${id}"><option value="">Month wise</option>${mths.map(m => `<option value="${m}" ${m === cur ? 'selected' : ''}>${monthName(m)}</option>`).join('')}</select>
   <label>From</label><input type="date" id="stfrom" value="${stPeriod.from}"> <label>To</label><input type="date" id="stto" value="${stPeriod.to}"> <button type="button" class="sm" data-act="stApply" data-v="${id}">Apply</button></div>
@@ -887,7 +889,7 @@ function vDues() {
   <td><b>${esc(p.name)}</b><br><small class="mut">${p.id}${sup ? '' : ' · ' + (phone10(p) || 'No number')}</small>${!sup && net < dueOf(b) ? `<br><small class="mut">Net balance after credits: ${inr(net)}</small>` : ''}</td>
   <td class="r">${inr(b.total)}</td>${sup ? '' : `<td class="r">${retCell(b)}</td>`}<td class="r">${inr(paidOf(b))}${paidOf(b) > 0 ? '<br><small class="mut">Part paid</small>' : ''}</td><td class="r"><b>${inr(dueOf(b))}</b></td>
   <td class="nw">${fmtD(dueDate(b))}<br><small class="mut">${p.tol} day tolerance</small></td><td class="r">${isOver(b) ? overDays(b) : '-'}</td><td>${tag(label, colour)}</td>
-  <td class="acts"><button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ${sup ? `<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button>` : `<button class="sm ghost" data-act="waText" data-v="st:${p.id}">WhatsApp text</button> <button class="sm ghost" data-act="freePdf" data-v="st:${p.id}">Send PDF</button> <button class="sm ghost" data-act="statement" data-v="${p.id}">Statement</button>`}${!sup && sentToday[p.id] === today() ? ' ' + tag('Sent today', 'green') : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${!sup && dueMode === 'tolerance' ? 'No bill has crossed its tolerance days. See All Dues for every unpaid bill.' : 'No dues'}</td></tr>`}</table></div>`;
+  <td class="acts"><button class="sm" data-act="pay" data-v="${b.id}">Pay</button> ${sup ? `<button class="sm ghost" data-act="invoice" data-v="${b.id}">View</button>` : `<button class="sm ghost" data-act="waText" data-v="st:${p.id}">WhatsApp text</button> <button class="sm ghost" data-act="shareSt" data-v="${p.id}">Send PDF</button> <button class="sm ghost" data-act="statement" data-v="${p.id}">Statement</button>`}${!sup && sentToday[p.id] === today() ? ' ' + tag('Sent today', 'green') : ''}</td></tr>`; }).join('') || `<tr><td colspan=${cols} class="mut">${!sup && dueMode === 'tolerance' ? 'No bill has crossed its tolerance days. See All Dues for every unpaid bill.' : 'No dues'}</td></tr>`}</table></div>`;
 }
 async function remindAll() {
   if (bulkBusy) return toast('Reminders are already being sent');
@@ -1221,7 +1223,6 @@ const ACT = {
   pickPlace: (v, el) => { const f = el.closest('form'); f.querySelector('[name=city]').value = v; const st = el.dataset.s, sel = f.querySelector('select[name=state]'); if (sel && st && [...sel.options].some(o => o.value === st)) sel.value = st; $('#sug').innerHTML = ''; },
   newParty: v => modal(partyForm(v)), editParty: v => modal(partyForm(P(v).type, P(v))),
   invoice: invoiceModal, pay: payModal, statement: v => { stPeriod = { from: '', to: '' }; statementModal(v); },
-  freePdf: v => { const [k, id] = v.split(':'), b = k === 'inv' ? db.bills.find(x => x.id === id) : null, p = P(k === 'inv' ? b.partyId : id); if (!p || !phone10(p)) return toast('No valid 10-digit mobile number saved for ' + (p ? p.name : 'this person')); k === 'inv' ? sharePdf(invoicePdf(b), id + '.pdf', invoiceText(b), p.phone) : sharePdf(statementPdf(id), 'Statement-' + id + '.pdf', statementText(id), p.phone); },
   waText: v => { const [k, id] = v.split(':'), b = k === 'inv' ? db.bills.find(x => x.id === id) : null, p = P(k === 'inv' ? b.partyId : id); if (!p || !phone10(p)) return toast('No valid 10-digit mobile number saved for ' + (p ? p.name : 'this person')); window.open(waLink(p.phone, k === 'inv' ? invoiceText(b) : statementText(id)), '_blank'); toast('WhatsApp opened with the message. Press send there'); },
   stAll: v => { stPeriod = { from: '', to: '' }; statementModal(v); },
   stApply: v => { const from = $('#stfrom').value, to = $('#stto').value; if (!from && !to) return toast('Choose a From or To date'); if (from && to && from > to) return toast('From date must be before To date'); stPeriod = { from, to }; statementModal(v); },
