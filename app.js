@@ -44,7 +44,7 @@ const sig = (row, b) => JSON.stringify([row, b && [b.items, b.pays]]);
 const rowsOf = () => {
   const r = {};
   db.parties.forEach(p => r['parties:' + p.id] = ['parties', { id: p.id, type: p.type, name: p.name, phone: p.phone, email: p.email, address: p.address, city: p.city, state: p.state, tolerance_days: p.tol, created_at: p.created }]);
-  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: b.delivery + (b.disc > 0 || doneIdx(b) ? '|' + (b.disc || 0) : '') + (doneIdx(b) ? '|' + doneIdx(b) : '') }, b]);
+  db.bills.forEach(b => r['bills:' + b.id] = ['bills', { id: b.id, party_id: b.partyId, bill_date: b.date, total: b.total, delivery: deliveryText(b) }, b]);
   db.returns.forEach(x => r['returns:' + x.id] = ['returns', { id: x.id, party_id: x.partyId, bill_id: x.billId, item: x.item, qty: x.qty, amount: x.amount, returned_on: x.date, status: x.status + (x.reqQty && x.reqQty !== x.qty ? '|' + x.reqQty : '') }]);
   db.employees.forEach(e => r['employees:' + e.id] = ['employees', { id: e.id, name: e.name, role: e.role, phone: e.phone }]);
   db.admins.forEach(a => r['employees:' + a.id] = ['employees', { id: a.id, name: a.name, role: adminRole(a), phone: a.phone }]);
@@ -74,9 +74,9 @@ async function load() {
   db = blank();
   db.parties = ps.map(p => ({ id: p.id, type: p.type, name: p.name, phone: p.phone || '', email: p.email || '', address: p.address || '', city: p.city || '', state: p.state, tol: p.tolerance_days, created: (p.created_at || '').slice(0, 10) }));
   db.bills = bs.map(b => ({ id: b.id, partyId: b.party_id, date: b.bill_date, total: +b.total, delivery: String(b.delivery || 'Pending').split('|')[0], disc: +String(b.delivery || '').split('|')[1] || 0,
-    items: it.filter(i => i.bill_id === b.id).map((i, n) => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price, ...doneOf(b.delivery, n, +i.qty) })),
+    items: it.filter(i => i.bill_id === b.id).map((i, n) => ({ code: i.code, desc: i.description, qty: +i.qty, price: +i.price, ...doneOf(b.delivery, n, +i.qty), dp: dpOf(b.delivery, n) })),
     pays: py.filter(p => p.bill_id === b.id).map(p => ({ date: p.paid_on, amt: +p.amount })) }));
-  db.bills.forEach(b => { if (b.items.some(i => i.done && i.dq !== i.qty)) recalcTotal(b); });
+  db.bills.forEach(b => { if (b.items.some(i => (i.done && i.dq !== i.qty) || i.dp > 0)) recalcTotal(b); });
   db.returns = rs.map(r => ({ id: r.id, partyId: r.party_id, billId: r.bill_id, item: r.item, qty: +r.qty, reqQty: +String(r.status || '').split('|')[1] || +r.qty, amount: +r.amount, date: r.returned_on, status: String(r.status || '').split('|')[0], driver: '' }));
   db.employees = em.filter(e => !isAdminRow(e)).map(e => ({ id: e.id, name: e.name, role: e.role, phone: e.phone || '' }));
   db.admins = em.filter(isAdminRow).map(toAdmin);
@@ -105,7 +105,13 @@ const doneIdx = b => b.items.map((i, n) => i.done && (b.delivery !== 'Delivered'
 const dqOf = i => i.done ? (i.dq ?? i.qty) : 0;
 function doneOf(text, n, qty) { const parts = String(text || '').split('|'), all = parts[0] === 'Delivered', hit = (parts[2] || '').split(',').find(x => x.split(':')[0] === String(n));
   if (!all && hit === undefined) return { done: false, dq: 0 }; const q = hit && hit.includes(':') ? +hit.split(':')[1] : qty; return { done: true, dq: q }; }
-const qtyTotals = b => ({ ord: b.items.reduce((t, i) => t + i.qty, 0), got: b.items.reduce((t, i) => t + dqOf(i), 0) });
+/* item-wise discount: each item keeps its own discount % (dp), saved as a 4th part of the delivery text, e.g. "Pending|0||0:5,2:3.5"
+   (no database change needed). A % keeps the discount right when the delivered quantity is less than ordered. */
+const discIdx = b => b.items.map((i, n) => i.dp > 0 ? n + ':' + String(+(+i.dp).toFixed(6)) : '').filter(Boolean).join(',');
+const dpOf = (text, n) => { const hit = (String(text || '').split('|')[3] || '').split(',').find(x => x.split(':')[0] === String(n)); return hit ? Math.min(100, Math.max(0, +hit.split(':')[1] || 0)) : 0; };
+const deliveryText = b => { const di = discIdx(b), dn = doneIdx(b);
+  return di ? `${b.delivery}|${b.disc || 0}|${dn}|${di}` : b.delivery + (b.disc > 0 || dn ? '|' + (b.disc || 0) : '') + (dn ? '|' + dn : ''); };
+const qtyTotals = b =>({ ord: b.items.reduce((t, i) => t + i.qty, 0), got: b.items.reduce((t, i) => t + dqOf(i), 0) });
 const allDone = b => b.items.length > 0 && b.items.every(i => i.done);
 function setDelivered(b, on) { b.items.forEach(i => { i.done = on; i.dq = on ? i.qty : 0; }); b.delivery = on ? 'Delivered' : 'Pending'; recalcTotal(b); }
 function addBill(partyId, date, items, paid, delivery) {
@@ -113,7 +119,9 @@ function addBill(partyId, date, items, paid, delivery) {
   db.seq[BILL_SEQ] = db.nextBill - 1;
   const total = items.reduce((s, i) => s + i.qty * i.price, 0);
   db.bills.push({ id, partyId, date, items, total, disc: 0, pays: paid > 0 ? [{ date, amt: +paid }] : [], delivery: delivery || 'Pending' });
-  db.bills[db.bills.length - 1].items.forEach(i => { i.done = delivery === 'Delivered'; i.dq = i.done ? i.qty : 0; });
+  const nb = db.bills[db.bills.length - 1];
+  nb.items.forEach(i => { i.done = delivery === 'Delivered'; i.dq = i.done ? i.qty : 0; i.dp = Math.min(100, Math.max(0, +i.dp || 0)); });
+  recalcTotal(nb);
   return id;
 }
 
@@ -123,9 +131,16 @@ const P = id => db.parties.find(p => p.id === id);
 /* what is billed: the delivered quantity once an item is delivered, the ordered quantity while it is still to be delivered */
 const effQ = i => i.done ? dqOf(i) : i.qty, lineAmt = i => effQ(i) * i.price;
 const grossOf = b => money(b.items.reduce((s, i) => s + lineAmt(i), 0));
+/* item-wise discount on one line, and the line amount after it */
+const lineDisc = i => money(lineAmt(i) * Math.min(100, Math.max(0, +i.dp || 0)) / 100), lineNet = i => money(lineAmt(i) - lineDisc(i));
+const itemDiscOf = b => money(b.items.reduce((s, i) => s + lineDisc(i), 0));
+/* b.disc is the old one-discount-on-the-whole-bill amount; only older bills have it, new bills give discount per item */
+const billDiscOf = b => Math.max(0, Math.min(b.disc || 0, money(grossOf(b) - itemDiscOf(b))));
+const anyItemDisc = b => b.items.some(i => i.dp > 0);
 /* bill total follows deliveries: call after any change to what has been delivered */
-function recalcTotal(b) { const g = grossOf(b); b.disc = Math.min(b.disc || 0, g); b.total = money(g - b.disc); }
-const discOf = b => Math.min(b.disc || 0, grossOf(b));
+function recalcTotal(b) { b.disc = billDiscOf(b); b.total = money(grossOf(b) - itemDiscOf(b) - b.disc); }
+/* all discount on the bill: item discounts plus any old whole-bill discount */
+const discOf = b => money(itemDiscOf(b) + billDiscOf(b));
 const isOwner = () => can('discount');
 const paidOf = b => b.pays.reduce((s, x) => s + x.amt, 0);
 /* returns are credited against the bill the goods came from */
@@ -409,34 +424,55 @@ function vBill(kind) {
      ${cs.map(p => `<option value="${p.id}" ${sel[kind] === p.id ? 'selected' : ''}>${esc(p.name)} (${p.id}) — ${esc(p.city)}</option>`).join('')}</select></div>
    <div class="f"><label>Bill date</label><input type="date" name="date" value="${today()}"></div></div>
    <datalist id="codes">${Object.values(items).map(i => `<option value="${esc(i.code)}">${esc(i.desc)}</option>`).join('')}</datalist>
-   <table id="items"><tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th><th class="r">Amount</th><th></th></tr></table>
+   <div class="scroll"><table id="items" ${discAttrs(!sup)}>${itemHead(sup, !sup)}</table></div>
    <p><button type="button" class="ghost sm" data-act="addRow">＋ Add item</button></p>
    <div class="row"><div class="f"><label>${sup ? 'Paid now to supplier (₹)' : 'Paid now (₹)'} — leave 0 if credit</label><input type="number" name="paid" value="0" min="0"></div>
    <div class="f"><label>${sup ? 'Goods received?' : 'Delivery'}</label><select name="delivery"><option value="Pending">${sup ? 'Not received yet' : 'Pending'}</option><option value="Delivered">${sup ? 'Received' : 'Delivered'}</option></select></div>
-   <div class="f"><label>Total</label><div style="font-size:26px" class="gd" id="grand">₹0</div></div></div>
-   ${sup ? '' : `<div class="row"><div class="f"><label>Discount % (or enter the amount)</label><input type="number" name="dpct" min="0" max="100" step="any" placeholder="0" data-input="newPct" ${isOwner() ? '' : 'disabled'}></div>
-   <div class="f"><label>Discount amount ₹ (or enter the %)</label><input type="number" name="damt" min="0" step="any" placeholder="0" data-input="newAmt" ${isOwner() ? '' : 'disabled'}></div>
-   <div class="f"><label>Total after discount</label><div style="font-size:22px" class="gd" id="gnet">₹0</div></div></div>
-   <p class="hint">${isOwner() ? 'Enter either the percentage or the amount, not both. Leave empty for no discount.' : 'Only the owner can give a discount (set Level to Owner in Employees).'}</p>`}
+   <div class="f"><label>${sup ? 'Total' : 'Total before discount'}</label><div style="font-size:${sup ? 26 : 20}px" class="gd" id="grand">₹0</div></div></div>
+   ${sup ? '' : `<div class="row"><div class="f"><label>Item discounts</label><div style="font-size:20px" class="red" id="gdisc">- ₹0</div></div>
+   <div class="f"><label>Total after discount</label><div style="font-size:26px" class="gd" id="gnet">₹0</div></div></div>
+   <p class="hint">${isOwner() ? 'Give a discount on each item: type the Disc % or the Disc ₹ for that line, the other one fills in by itself. Leave empty for no discount.' : 'Only the owner can give a discount (set Level to Owner in Employees).'}</p>`}
    <button>${sup ? 'Save Supplier Bill' : 'Save &amp; Generate Invoice'}</button></form></div>`;
   window.__items = items; setTimeout(addRow, 0); return html;
 }
+/* item table: Disc % and Disc ₹ columns appear on customer bills (editable only by the owner) */
+const discAttrs = (on, ld = 0) => on ? `data-disc="1" data-own="${isOwner() ? 1 : 0}" data-ld="${ld}"` : '';
+const itemHead = (sup, disc) => `<tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th>${disc ? '<th>Disc %</th><th>Disc ₹</th>' : ''}<th class="r">Amount</th><th></th></tr>`;
+const discCells = (dp, own) => `<td><input name="ldp" type="number" min="0" max="100" step="any" placeholder="0" value="${dp ? money(dp) : ''}" data-input="ldp" style="width:70px" ${own ? '' : 'disabled'}></td>
+    <td><input name="lda" type="number" min="0" step="any" placeholder="0" data-input="lda" style="width:90px" ${own ? '' : 'disabled'}></td>`;
 function itemRow(t, i = {}) {
-  if (!t) return; const r = t.insertRow();
+  if (!t) return; const r = t.insertRow(), disc = t.dataset.disc === '1';
+  r.dataset.dp = disc ? Math.min(100, Math.max(0, +i.dp || 0)) : 0;
   r.innerHTML = `<td><input name="code" list="codes" data-input="fill" value="${esc(i.code)}"></td><td><input name="desc" value="${esc(i.desc)}"></td><td><input name="qty" type="number" min="0" step="any" value="${i.qty ?? 1}" data-input="calc" style="width:80px"></td>
-    <td><input name="price" type="number" min="0" step="any" value="${i.price ?? 0}" data-input="calc" style="width:110px"></td><td class="r amt">₹0</td><td><button type="button" class="sm ghost" data-act="delRow" aria-label="Remove this item" title="Remove this item">✕</button></td>`;
+    <td><input name="price" type="number" min="0" step="any" value="${i.price ?? 0}" data-input="calc" style="width:110px"></td>${disc ? discCells(+r.dataset.dp, t.dataset.own === '1') : ''}<td class="r amt">₹0</td><td><button type="button" class="sm ghost" data-act="delRow" aria-label="Remove this item" title="Remove this item">✕</button></td>`;
+  recalc();
 }
 const addRow = () => itemRow($('#items'));
+/* amount of a row before discount: qty x price on the bill forms, the billed amount (data-g) in the Discount window */
+const rowGross = r => r.dataset.g !== undefined ? +r.dataset.g : (+r.querySelector('[name=qty]').value || 0) * (+r.querySelector('[name=price]').value || 0);
+/* typing Disc % or Disc ₹ on a row: the % is kept (exactly) on the row, the other box is filled in from it */
+function rowDisc(el, k) {
+  const r = el.closest('tr'), g = rowGross(r);
+  if (k === 'ldp') r.dataset.dp = Math.min(100, Math.max(0, +el.value || 0));
+  else { const a = Math.min(g, Math.max(0, +el.value || 0)); if ((+el.value || 0) > g) toast('Discount cannot be more than the line amount ' + inr(g)); r.dataset.dp = g ? a / g * 100 : 0; }
+  recalc();
+}
 function recalc() {
-  [['#items', '#grand'], ['#eitems', '#egrand']].forEach(([t, total]) => {
-    let g = 0; document.querySelectorAll(t + ' tr').forEach((r, i) => { if (!i) return; const a = (+r.querySelector('[name=qty]').value || 0) * (+r.querySelector('[name=price]').value || 0); r.querySelector('.amt').textContent = inr(a); g += a; });
-    const e = $(total); if (e) e.textContent = inr(g);
-    if (t === '#items' && $('#gnet')) $('#gnet').textContent = inr(g - newDisc(g));
+  [['#items', '#grand', '#gdisc', '#gnet'], ['#eitems', '#egrand', '#edisc', '#enet'], ['#ditems', '#dgrand', '#ddisc', '#dnet']].forEach(([t, total, dtot, net]) => {
+    const tb = $(t); if (!tb) return;
+    let g = 0, d = 0; [...tb.rows].forEach((r, i) => {
+      if (!i) return; const a = rowGross(r), dp = +r.dataset.dp || 0, x = money(a * dp / 100), pi = r.querySelector('[name=ldp]'), ai = r.querySelector('[name=lda]');
+      if (pi && document.activeElement !== pi) pi.value = dp ? money(dp) : '';
+      if (ai && document.activeElement !== ai) ai.value = x ? x : '';
+      r.querySelector('.amt').textContent = inr(a - x); g += a; d += x;
+    });
+    const ld = Math.max(0, Math.min(+tb.dataset.ld || 0, g - d)), set = (s, v) => { const e = $(s); if (e) e.textContent = v; };
+    set(total, inr(g)); set(dtot, '- ' + inr(d + ld)); set(net, inr(g - d - ld));
   });
 }
-/* discount typed on the new bill: percentage wins if filled, otherwise the amount */
-const newDisc = gross => { const f = $('[data-form=createBill]'); if (!f || !f.elements.dpct || f.elements.dpct.disabled) return 0; const p = Math.min(100, Math.max(0, +f.elements.dpct.value || 0)), a = Math.max(0, +f.elements.damt.value || 0); return Math.min(gross, money(p > 0 ? gross * p / 100 : a)); };
-const readItems = t => [...document.querySelectorAll(t + ' tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value })).filter(i => (i.code || i.desc) && i.qty > 0);
+/* discount on the new bill: the sum of the item discounts */
+const newDisc = items => money(items.reduce((s, i) => s + money(i.qty * i.price * (i.dp || 0) / 100), 0));
+const readItems = t => [...document.querySelectorAll(t + ' tr')].slice(1).map(r => ({ code: r.querySelector('[name=code]').value, desc: r.querySelector('[name=desc]').value, qty: +r.querySelector('[name=qty]').value, price: +r.querySelector('[name=price]').value, dp: Math.min(100, Math.max(0, +r.dataset.dp || 0)) })).filter(i => (i.code || i.desc) && i.qty > 0);
 
 /* ---------- Edit / delete a saved bill ---------- */
 const billBtns = (b, noDelete, bossEdit) => (!bossEdit || roleNow() === 'Admin' || roleNow() === 'Owner' ? `<button class="sm ghost" data-act="editBill" data-v="${b.id}">Edit</button> ` : '') + (noDelete ? '' : `<button class="sm ghost" data-act="delBill" data-v="${b.id}">Delete</button>`);
@@ -448,8 +484,9 @@ function editBillModal(id) {
   <div class="row"><div class="f"><label>Bill date</label><input type="date" name="date" value="${b.date}" required></div>
   <div class="f"><label>${sup ? 'Goods received?' : 'Delivery'}</label><select name="delivery"><option value="Pending" ${b.delivery === 'Pending' ? 'selected' : ''}>${sup ? 'Not received yet' : 'Pending'}</option><option value="Delivered" ${b.delivery === 'Delivered' ? 'selected' : ''}>${sup ? 'Received' : 'Delivered'}</option></select></div></div>
   ${rets.length ? `<p class="hint">This bill has returns: ${rets.map(r => esc(`${r.item} ×${r.qty}`)).join(', ')}. For returned items, keep the code, description and price, and at least the returned quantity.</p>` : ''}
-  <div class="scroll"><table id="eitems"><tr><th>Item code</th><th>Description</th><th>Qty</th><th>${sup ? 'Purchase price' : 'Price'}</th><th class="r">Amount</th><th></th></tr></table></div>
-  <p><button type="button" class="ghost sm" data-act="addEditRow">＋ Add item</button> &nbsp; Total: <b class="gd" id="egrand">₹0</b></p>
+  <div class="scroll"><table id="eitems" ${discAttrs(!sup, billDiscOf(b))}>${itemHead(sup, !sup)}</table></div>
+  <p><button type="button" class="ghost sm" data-act="addEditRow">＋ Add item</button> &nbsp; ${sup ? 'Total: <b class="gd" id="egrand">₹0</b>' : `Before discount: <b id="egrand">₹0</b> &nbsp; Discount: <b class="red" id="edisc">₹0</b> &nbsp; Total: <b class="gd" id="enet">₹0</b>`}</p>
+  ${!sup && billDiscOf(b) > 0 ? `<p class="hint">This older bill has one discount of ${inr(billDiscOf(b))} on the whole bill. Use the Discount button on the invoice to move it to the items.</p>` : ''}
   ${b.pays.length ? '<h3>Payments on this bill</h3><p class="hint">' + (canEditPay() ? 'Correct a wrong amount, or enter 0 to remove that payment.' : 'Only the Owner or Admin can change a recorded payment.') + '</p>' + b.pays.map((x, n) => `<div class="f"><label>Paid on ${fmtD(x.date)}</label><input type="number" name="pay${n}" min="0" step="any" value="${x.amt}" ${canEditPay() ? '' : 'disabled'}></div>`).join('') : ''}
   <button>Save changes</button> <button type="button" class="ghost" data-act="invoice" data-v="${b.id}">Cancel</button></form>`);
   b.items.forEach(i => itemRow($('#eitems'), i)); recalc();
@@ -461,13 +498,14 @@ function saveBillEdit(d, id) {
   const rets = billReturns(id), keyOf = i => i.code + ' ' + i.desc;
   for (const key of new Set(rets.map(r => r.item))) {
     const done = rets.filter(r => r.item === key).reduce((t, r) => t + r.qty, 0), old = b.items.find(i => keyOf(i) === key), now = items.filter(i => keyOf(i) === key);
-    if (now.reduce((t, i) => t + i.qty, 0) < done || (old && now.some(i => i.price !== old.price))) return toast(`${done} of "${key.trim()}" was returned. Keep its name and price, with quantity ${done} or more.`);
+    if (now.reduce((t, i) => t + i.qty, 0) < done || (old && now.some(i => i.price !== old.price || (i.dp || 0) !== (old.dp || 0)))) return toast(`${done} of "${key.trim()}" was returned. Keep its name, price and discount, with quantity ${done} or more.`);
   }
   if (rets.length && d.delivery !== 'Delivered' && b.delivery === 'Delivered') return toast('A bill with returns must stay Delivered');
   const pays = b.pays.map((x, n) => ({ date: x.date, amt: canEditPay() ? (+d['pay' + n] || 0) : x.amt }));
   if (pays.some(x => x.amt < 0)) return toast('A payment cannot be negative');
   items.forEach((it, n) => { const o = b.items[n], same = !!(o && keyOf(o) === keyOf(it) && o.done); it.done = d.delivery === 'Delivered' ? true : b.delivery === 'Delivered' ? false : same; it.dq = !it.done ? 0 : same ? Math.min(dqOf(o), it.qty) : it.qty; });
-  const gross = money(items.reduce((t, i) => t + lineAmt(i), 0)), disc = Math.min(b.disc || 0, gross), total = money(gross - disc);
+  if (P(b.partyId).type === 'vendor') items.forEach(i => { i.dp = 0; });
+  const tmp = { items, disc: b.disc || 0 }; recalcTotal(tmp); const { disc, total } = tmp;
   if (pays.reduce((t, x) => t + x.amt, 0) > total + 0.005) return toast('Payments are more than the new total. Correct the payment amount.');
   Object.assign(b, { date: d.date || b.date, delivery: items.length && items.every(i => i.done) ? 'Delivered' : 'Pending', items, total, disc, pays: pays.filter(x => x.amt > 0) });
   save(); render(); invoiceModal(id); toast(id + ' updated');
@@ -539,14 +577,19 @@ const signBlock = custLabel => { const m = me(); return `<div class="pd-sign"><d
   <div class="pd-own"><small class="pd-for">For ${SHOP.name}</small><div class="pd-img">${m && m.sig ? `<img src="${m.sig}" alt="Signature">` : ''}</div><div class="pd-line"></div><b>${esc(m ? m.name : 'Authorised signatory')}</b>${m && m.title ? '<br><small>' + esc(m.title) + '</small>' : ''}${m && m.phone ? '<br><small>Ph: ' + esc(m.phone) + '</small>' : ''}</div></div>`; };
 const docFoot = '<div class="pd-foot">Thank you for your business &nbsp;·&nbsp; This is a computer generated document</div>';
 
+/* Disc column on invoices: "5% (₹120)" for a discounted line, "-" otherwise */
+const discCell = (i, f) => i.dp > 0 ? `${money(i.dp)}% (${f(lineDisc(i))})` : '-';
+/* totals block: amount before discount, the item discounts, any old whole-bill discount, then the total */
+const discRows = (b, f) => discOf(b) > 0 ? [['Amount before discount', f(grossOf(b))], ...(itemDiscOf(b) > 0 ? [['Less: item discounts', '- ' + f(itemDiscOf(b))]] : []),
+  ...(billDiscOf(b) > 0 ? [[`Less: bill discount (${money(billDiscOf(b) / grossOf(b) * 100)}%)`, '- ' + f(billDiscOf(b))]] : [])] : [];
 function invoiceDoc(b) {
-  const p = P(b.partyId), sup = p.type === 'vendor', row = (l, v, c = '') => `<div class="${c}"><span>${l}</span><b>${v}</b></div>`;
+  const p = P(b.partyId), sup = p.type === 'vendor', dc = anyItemDisc(b), row = (l, v, c = '') => `<div class="${c}"><span>${l}</span><b>${v}</b></div>`;
   return `<div class="pdoc">${docHead(sup ? 'PURCHASE BILL' : 'TAX INVOICE', `<div>Bill No: <b>${b.id}</b></div><div>Date: ${fmtD(b.date)}</div>`)}<div class="pd-body">
   <div class="pd-info">${partyBlock(p, sup ? 'Supplier' : 'Billed to')}${repBlock(sup ? 'Prepared by' : 'Sales representative')}</div>
-  <table class="pd-t"><thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="r">Ordered</th><th class="r">${sup ? 'Received' : 'Delivered'}</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>
-  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r ${dqOf(i) < i.qty ? 'short' : ''}">${dqOf(i)}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(lineAmt(i))}</td></tr>`).join('')}</tbody></table>
+  <table class="pd-t"><thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="r">Ordered</th><th class="r">${sup ? 'Received' : 'Delivered'}</th><th class="r">Rate</th>${dc ? '<th class="r">Disc</th>' : ''}<th class="r">Amount</th></tr></thead><tbody>
+  ${b.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.code)}</td><td>${esc(i.desc)}</td><td class="r">${i.qty}</td><td class="r ${dqOf(i) < i.qty ? 'short' : ''}">${dqOf(i)}</td><td class="r">${inr(i.price)}</td>${dc ? `<td class="r">${discCell(i, inr)}</td>` : ''}<td class="r">${inr(lineNet(i))}</td></tr>`).join('')}</tbody></table>
   <div class="pd-bottom"><div class="pd-words"><small>Amount in words</small><b>${inWords(b.total)} Rupees Only</b></div>
-  <div class="pd-tots">${discOf(b) > 0 ? row('Subtotal', inr(grossOf(b))) + row(`Discount (${money(discOf(b) / grossOf(b) * 100)}%)`, '- ' + inr(discOf(b))) : ''}${row('Total', inr(b.total))}${retOf(b) > 0 ? row('Less: returns', inr(retOf(b))) : ''}${row('Paid', inr(paidOf(b)))}${creditOf(b) > 0 ? row('Credit to adjust', inr(creditOf(b))) : ''}${row('Balance due', inr(dueOf(b)), 'pd-big')}</div></div>
+  <div class="pd-tots">${discRows(b, inr).map(([l, v]) => row(l, v)).join('')}${row('Total', inr(b.total))}${retOf(b) > 0 ? row('Less: returns', inr(retOf(b))) : ''}${row('Paid', inr(paidOf(b)))}${creditOf(b) > 0 ? row('Credit to adjust', inr(creditOf(b))) : ''}${row('Balance due', inr(dueOf(b)), 'pd-big')}</div></div>
   <p class="pd-note">Payment due within ${p.tol} days of bill date. Goods once sold will be taken back only as per return policy.</p>
   ${signBlock(sup ? 'Supplier signature' : 'Customer signature')}</div>${docFoot}</div>`;
 }
@@ -629,9 +672,11 @@ function invoicePdf(b) {
   const p = P(b.partyId), sup = p.type === 'vendor', m = me();
   const { doc, y } = pdfBase(sup ? 'PURCHASE BILL' : 'TAX INVOICE', [(sup ? 'Supplier: ' : 'Billed to: ') + p.name + ' (' + p.id + ')', `${p.address} ${p.city}, ${p.state}`, 'Phone: ' + (p.phone || '-')],
     ['Bill No: ' + b.id, 'Date: ' + fmtD(b.date), ...(m ? [(sup ? 'Prepared by: ' : 'Sales rep: ') + m.name] : [])]);
-  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Ordered', P(b.partyId).type === 'vendor' ? 'Received' : 'Delivered', 'Rate', 'Amount'], b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, dqOf(i), rs(i.price), rs(lineAmt(i))]), null, [3, 4, 5, 6]);
+  const dc = anyItemDisc(b);
+  let e = pdfTable(doc, y, ['#', 'Code', 'Description', 'Ordered', P(b.partyId).type === 'vendor' ? 'Received' : 'Delivered', 'Rate', ...(dc ? ['Disc'] : []), 'Amount'],
+    b.items.map((i, n) => [n + 1, i.code, i.desc, i.qty, dqOf(i), rs(i.price), ...(dc ? [discCell(i, rs)] : []), rs(lineNet(i))]), null, dc ? [3, 4, 5, 6, 7] : [3, 4, 5, 6]);
   if (e > 640) { doc.addPage(); e = 40; }
-  const rows = discOf(b) > 0 ? [['Subtotal', rs(grossOf(b))], ['Discount (' + money(discOf(b) / grossOf(b) * 100) + '%)', '- ' + rs(discOf(b))], ['Total', rs(b.total)]] : [['Total', rs(b.total)]]; if (retOf(b) > 0) rows.push(['Less: returns', rs(retOf(b))]); rows.push(['Paid', rs(paidOf(b))]); if (creditOf(b) > 0) rows.push(['Credit to adjust', rs(creditOf(b))]);
+  const rows = [...discRows(b, rs), ['Total', rs(b.total)]]; if (retOf(b) > 0) rows.push(['Less: returns', rs(retOf(b))]); rows.push(['Paid', rs(paidOf(b))]); if (creditOf(b) > 0) rows.push(['Credit to adjust', rs(creditOf(b))]);
   let ty = e + 22; doc.setFontSize(10);
   rows.forEach(([l, v]) => { doc.setFont('helvetica', 'normal'); doc.setTextColor(70, 70, 70); doc.text(l, 360, ty); doc.text(v, 555, ty, { align: 'right' }); doc.setDrawColor(226, 216, 194); doc.setLineWidth(0.5); doc.line(350, ty + 6, 555, ty + 6); ty += 19; });
   doc.setFillColor(...NAVY); doc.rect(350, ty - 5, 205, 28, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(255, 255, 255); doc.text('Balance due', 360, ty + 13); doc.setTextColor(...GOLD); doc.text(rs(dueOf(b)), 548, ty + 13, { align: 'right' });
@@ -729,19 +774,27 @@ function invoiceModal(id) {
 }
 function discountModal(id) {
   if (!isOwner()) { const m = me(); return toast(m ? `Only the owner can give a discount. You are signed in as ${m.name} (${m.level}). In Employees, set Sign-in access to Owner or Admin and enter your login ID.` : 'Only the owner can give a discount. Add your profile in Employees with Level Owner.'); }
-  const b = db.bills.find(x => x.id === id), g = grossOf(b), d = discOf(b);
-  modal(`<h3>Discount · ${b.id}</h3><p>Bill amount: <b>${inr(g)}</b></p><form data-form="saveDisc" data-id="${id}" data-gross="${g}">
-  <div class="row"><div class="f"><label>Discount %</label><input type="number" name="pct" min="0" max="100" step="any" value="${d ? money(d / g * 100) : 0}" data-input="discPct"></div>
-  <div class="f"><label>Discount amount (₹)</label><input type="number" name="amt" min="0" max="${g}" step="any" value="${d}" data-input="discAmt"></div></div>
-  <p>Amount after discount: <b class="gd" id="discNet">${inr(g - d)}</b></p><p class="hint">Type either the percentage or the amount, the other one fills in by itself. Enter 0 to remove the discount.</p>
+  const b = db.bills.find(x => x.id === id), g = grossOf(b), old = billDiscOf(b);
+  /* an older bill with one discount on the whole bill: start every item at that same %, so the total does not change unless edited */
+  const oldPct = old > 0 && g > 0 ? old / g * 100 : 0;
+  modal(`<h3>Discount · ${b.id}</h3><p>Give a discount on each item. Type the Disc % or the Disc ₹ for a line, the other one fills in by itself. Leave empty for no discount on that item.</p>
+  ${old > 0 ? `<p class="hint">This bill had one discount of ${inr(old)} on the whole bill. It is shown below as ${money(oldPct)}% on every item; change any item and save.</p>` : ''}
+  <form data-form="saveDisc" data-id="${id}"><div class="scroll"><table id="ditems" data-disc="1" data-own="1"><tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th><th>Disc %</th><th>Disc ₹</th><th class="r">After discount</th></tr>
+  ${b.items.map((i, n) => `<tr data-g="${lineAmt(i)}" data-dp="${oldPct || i.dp || 0}"><td>${esc(i.code)} ${esc(i.desc)}</td><td class="r">${effQ(i)}</td><td class="r">${inr(i.price)}</td><td class="r">${inr(lineAmt(i))}</td>${discCells(oldPct || i.dp || 0, true)}<td class="r amt">₹0</td></tr>`).join('')}</table></div>
+  <p>Before discount: <b id="dgrand">₹0</b> &nbsp; Discount: <b class="red" id="ddisc">₹0</b> &nbsp; Total after discount: <b class="gd" id="dnet">₹0</b></p>
   <button>Save discount</button> <button type="button" class="ghost" data-act="invoice" data-v="${id}">Cancel</button></form>`);
+  recalc();
 }
 function saveDisc(d, id) {
   if (!isOwner()) return toast('Only the owner can give a discount');
-  const b = db.bills.find(x => x.id === id), g = grossOf(b), amt = money(Math.max(0, +d.amt || 0));
-  if (amt > g) return toast('Discount cannot be more than the bill amount ' + inr(g));
-  if (paidOf(b) + retOf(b) > money(g - amt) + 0.005) return toast(`Already paid/returned ${inr(paidOf(b) + retOf(b))}. A discount of ${inr(amt)} would leave the bill below that. Use a smaller discount.`);
-  Object.assign(b, { disc: amt, total: money(g - amt) }); save(); render(); invoiceModal(id); toast(amt ? 'Discount saved' : 'Discount removed');
+  const b = db.bills.find(x => x.id === id), dps = [...document.querySelectorAll('#ditems tr')].slice(1).map(r => Math.min(100, Math.max(0, +r.dataset.dp || 0)));
+  const shown = billDiscOf(b) > 0 && grossOf(b) > 0 ? billDiscOf(b) / grossOf(b) * 100 : null, keyOf = i => i.code + ' ' + i.desc, rets = billReturns(id);
+  const locked = b.items.find((i, n) => rets.some(r => r.item === keyOf(i)) && Math.abs((dps[n] || 0) - (shown ?? (i.dp || 0))) > 1e-9);
+  if (locked) return toast(`"${keyOf(locked).trim()}" was already returned, so its discount cannot be changed.`);
+  const tmp = { items: b.items.map((i, n) => ({ ...i, dp: dps[n] || 0 })), disc: 0 }; recalcTotal(tmp);
+  if (paidOf(b) + retOf(b) > tmp.total + 0.005) return toast(`Already paid/returned ${inr(paidOf(b) + retOf(b))}. These discounts would leave the bill at ${inr(tmp.total)}, below that. Use smaller discounts.`);
+  b.items.forEach((i, n) => { i.dp = dps[n] || 0; }); b.disc = 0; recalcTotal(b);
+  save(); render(); invoiceModal(id); toast(discOf(b) > 0 ? 'Discount saved' : 'Discount removed');
 }
 function payModal(id) {
   if (!can('pay')) return toast('Only an Accountant, Owner or Admin can record payments');
@@ -769,7 +822,7 @@ function returnLines(pid, bid) {
   db.bills.filter(b => b.partyId === pid && b.id === bid).forEach(b => b.items.filter(i => i.done && dqOf(i) > 0).forEach(i => {
     const key = i.code + ' ' + i.desc;
     const done = db.returns.filter(r => r.billId === b.id && r.item === key).reduce((t, r) => t + r.qty, 0);
-    retCache.push({ b: b.id, date: b.date, key, qty: dqOf(i), done, rem: Math.max(dqOf(i) - done, 0), price: i.price });
+    retCache.push({ b: b.id, date: b.date, key, qty: dqOf(i), done, rem: Math.max(dqOf(i) - done, 0), price: i.price * (1 - (i.dp || 0) / 100) });
   }));
   return retCache;
 }
@@ -1255,12 +1308,7 @@ document.addEventListener('input', e => {
   if (k === 'billStatus') { billView[billTab].status = e.target.value; render(); $('#billstatus').focus(); }
   if (k === 'billParty') { billView[billTab].party = e.target.value; render(); $('#billparty').focus(); }
   if (k === 'driver') { routeDriver = e.target.value; render(); }
-  if (k === 'discPct' || k === 'discAmt') {
-    const f = e.target.form, g = +f.dataset.gross || 0;
-    if (k === 'discPct') { const p = Math.min(100, Math.max(0, +e.target.value || 0)); f.elements.amt.value = money(g * p / 100); } else { const a = Math.min(g, Math.max(0, +e.target.value || 0)); f.elements.pct.value = g ? money(a / g * 100) : 0; }
-    $('#discNet').textContent = inr(g - (+f.elements.amt.value || 0));
-  }
-  if (k === 'newPct' || k === 'newAmt') { const f = e.target.form; if (k === 'newPct' && e.target.value) f.elements.damt.value = ''; if (k === 'newAmt' && e.target.value) f.elements.dpct.value = ''; recalc(); }
+  if (k === 'ldp' || k === 'lda') rowDisc(e.target, k);
   if (k === 'empsel') { const a = db.admins.find(x => x.id == e.target.value); $('#idprev').innerHTML = a ? 'User ID will be: <b>' + esc(showId(a.email) || suggestId(a.name)) + '</b>' : 'Pick an employee to see the User ID.'; }
   if (k === 'lvl') { $('#signsec').style.display = e.target.value ? '' : 'none'; $('#roleinfo').textContent = ROLE_INFO[e.target.value] || ROLE_INFO['']; }
   if (k === 'sigstr') { if (!sigPrep) return toast('Choose the signature picture again to adjust it'); try { sigShow(e.target.form, sigRender(sigPrep, +e.target.value)); } catch (er) { toast(er.message); } }
@@ -1292,10 +1340,9 @@ document.addEventListener('submit', e => {
     const items = readItems('#items');
     if (!items.length) return toast('Add at least one item');
     const kind = e.target.dataset.kind; if (P(d.party)?.type !== kind) return toast('Pick a ' + (kind === 'vendor' ? 'supplier' : 'customer'));
-    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), disc = kind === 'customer' && isOwner() ? newDisc(money(tot)) : 0;
-    if (+d.dpct > 0 && +d.damt > 0) return toast('Enter either the discount % or the discount amount, not both');
+    if (kind !== 'customer' || !isOwner()) items.forEach(i => { i.dp = 0; });
+    const tot = items.reduce((a, i) => a + i.qty * i.price, 0), disc = newDisc(items);
     const bid = addBill(d.party, d.date, items, can('pay') ? Math.min(Math.max(+d.paid || 0, 0), money(tot - disc)) : 0, d.delivery);
-    if (disc > 0) { const nb = db.bills.find(x => x.id === bid); nb.disc = disc; nb.total = money(tot - disc); }
     save(); sel[kind] = d.party; billTab = kind; billView[kind] = { party: '', status: (() => { const nb = db.bills.find(x => x.id === bid); return nb ? statusOf(nb) : 'pending'; })() }; go('bills'); invoiceModal(bid);
   }
   if (f === 'createReturn') {
@@ -1303,7 +1350,7 @@ document.addEventListener('submit', e => {
     const lines = returnLines(d.party, d.bill), picks = [...document.querySelectorAll('.rq')].map(x => ({ l: lines[+x.dataset.i], q: parseFloat(x.value) || 0 })).filter(x => x.q > 0);
     if (!picks.length) return toast('Enter a return quantity for at least one item');
     const bad = picks.find(x => x.q > x.l.rem); if (bad) return toast(`Cannot return ${bad.q} of ${bad.l.key} — only ${bad.l.rem} left to return`);
-    picks.forEach(({ l, q }) => db.returns.push({ id: 'RET-' + String(db.nextRet++).padStart(4, '0'), partyId: d.party, billId: l.b, date: today(), item: l.key, qty: q, amount: q * l.price, status: 'Pending Pickup', driver: '' }));
+    picks.forEach(({ l, q }) => db.returns.push({ id: 'RET-' + String(db.nextRet++).padStart(4, '0'), partyId: d.party, billId: l.b, date: today(), item: l.key, qty: q, amount: money(q * l.price), status: 'Pending Pickup', driver: '' }));
     save(); render(); toast(`${picks.length} item(s) returned — balance reduced`);
   }
 });
